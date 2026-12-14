@@ -1,0 +1,79 @@
+"""Доступ до таблиці items (оснастки і модулі)."""
+
+from __future__ import annotations
+
+from ..models import Item
+from .database import Database
+from .timeutil import now_iso
+
+
+def _to_item(row: dict) -> Item:
+    return Item(
+        id=row["id"],
+        kind=row["kind"],
+        code=row["code"],
+        name=row["name"],
+        discipline=row["discipline"],
+        description=row["description"],
+        created_by=row["created_by"],
+        edit_locked=bool(row["edit_locked"]),
+        author_login=row["author_login"] or "",
+    )
+
+
+# Логін автора підтягується LEFT JOIN, бо автора може не бути (created_by NULL
+# у виробах, внесених без користувача, або видалений користувач).
+_SELECT = """
+    SELECT i.*, u.login AS author_login
+    FROM items i
+    LEFT JOIN users u ON u.id = i.created_by
+"""
+
+
+class ItemsRepo:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, kind: str, code: str, name: str, discipline: str,
+            description: str, user_id: int | None) -> int:
+        return self.db.insert(
+            "INSERT INTO items (kind, code, name, discipline, description, created_at, created_by)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (kind, code, name, discipline, description, now_iso(), user_id),
+        )
+
+    def update(self, item_id: int, code: str, name: str, discipline: str,
+               description: str) -> None:
+        self.db.execute(
+            "UPDATE items SET code = ?, name = ?, discipline = ?, description = ? WHERE id = ?",
+            (code, name, discipline, description, item_id),
+        )
+
+    def get(self, item_id: int) -> Item | None:
+        row = self.db.query_one(_SELECT + " WHERE i.id = ?", (item_id,))
+        return _to_item(row) if row else None
+
+    def list(self, kind: str | None = None, text: str = "") -> list[Item]:
+        """Список виробів з фільтром за типом і підрядком у коді чи назві.
+
+        LOWER з обох боків замість ILIKE, бо ILIKE є лише в PostgreSQL.
+        Вбудований LOWER у SQLite не чіпає кирилицю, тому database.py
+        підміняє його на str.lower (див. _connect_sqlite).
+        """
+        sql = _SELECT + " WHERE 1 = 1"
+        params: list = []
+        if kind:
+            sql += " AND i.kind = ?"
+            params.append(kind)
+        if text:
+            sql += " AND (LOWER(i.code) LIKE ? OR LOWER(i.name) LIKE ?)"
+            pattern = f"%{text.lower()}%"
+            params += [pattern, pattern]
+        sql += " ORDER BY i.kind DESC, i.code"
+        return [_to_item(r) for r in self.db.query_all(sql, params)]
+
+    def set_edit_locked(self, item_id: int, locked: bool) -> None:
+        self.db.execute("UPDATE items SET edit_locked = ? WHERE id = ?", (int(locked), item_id))
+
+    def delete(self, item_id: int) -> None:
+        self.db.execute("DELETE FROM items WHERE id = ?", (item_id,))
