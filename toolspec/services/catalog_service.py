@@ -1,4 +1,4 @@
-"""Вироби (оснастки і модулі) та їхні ревізії.
+"""Вироби та їхні ревізії.
 
 Життя ревізії:
 1. Створення виробу одразу дає чернетку Р1.
@@ -7,8 +7,8 @@
 4. Щоб щось змінити після фіксації, new_revision робить копію останньої
    ревізії (склад, специфікація, записи фото) з наступним номером.
 
-Ціна ревізії = сума рядків специфікації + сума (ціна ревізії модуля *
-кількість) по складу. Для зафіксованого модуля береться записана ціна,
+Ціна ревізії = сума рядків специфікації + сума (ціна ревізії вкладеного
+виробу * кількість) по складу. Для зафіксованого вкладеного виробу береться записана ціна,
 для чернетки рахується поточна.
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..db import Repositories
-from ..models import DISCIPLINE_LABELS, KIND_LABELS, Item, Revision, User
+from ..models import KIND_MODULE, Item, Revision, User
 from .guards import (
     CatalogError, get_item, get_revision, require_item_editable, require_revision_editable,
 )
@@ -41,8 +41,9 @@ class CatalogService:
 
     # ---- вироби ----
 
-    def list_items(self, kind: str | None = None, text: str = "") -> list[Item]:
-        return self.repos.items.list(kind, text.strip())
+    def list_items(self, text: str = "", folder_ids: list[int] | None = None) -> list[Item]:
+        """folder_ids None: усі вироби; інакше лише з цих каталогів."""
+        return self.repos.items.list(None, text.strip(), folder_ids)
 
     def get_item(self, item_id: int) -> Item:
         return get_item(self.repos, item_id)
@@ -61,12 +62,10 @@ class CatalogService:
         get_item(self.repos, item_id)
         self.repos.items.set_edit_locked(item_id, locked)
 
-    def _validate_item(self, code: str, name: str, discipline: str) -> tuple[str, str]:
+    def _validate_item(self, code: str, name: str) -> tuple[str, str]:
         code, name = code.strip(), name.strip()
         if not code or not name:
             raise CatalogError("Позначення і назва обов'язкові")
-        if discipline not in DISCIPLINE_LABELS:
-            raise CatalogError(f"Невідомий напрям: {discipline}")
         return code, name
 
     def _check_code_free(self, code: str, own_id: int | None = None) -> None:
@@ -76,25 +75,48 @@ class CatalogService:
             if other.code == code and other.id != own_id:
                 raise CatalogError(f"Позначення «{code}» уже використане")
 
-    def create_item(self, user: User, kind: str, code: str, name: str,
-                    discipline: str, description: str = "") -> Item:
-        """Створює виріб разом із першою чернеткою ревізії."""
+    def _check_revision_name(self, item_id: int | None, name: str,
+                             own_id: int | None = None) -> str:
+        """Назва ревізії обов'язкова і не повторюється в межах виробу."""
+        name = name.strip()
+        if not name:
+            raise CatalogError("Введіть назву ревізії")
+        if item_id is not None:
+            for rev in self.repos.revisions.list_for_item(item_id):
+                if rev.id != own_id and rev.label.lower() == name.lower():
+                    raise CatalogError(f"Ревізія «{name}» у цього виробу вже є")
+        return name
+
+    def create_item(self, user: User, code: str, name: str, description: str = "",
+                    folder_id: int | None = None, revision_name: str = "") -> Item:
+        """Створює виріб у каталозі folder_id разом із першою чернеткою ревізії.
+
+        revision_name: назва першої ревізії, обов'язкова (номер не підставляється).
+
+        Поділу на оснастки й модулі більше немає. Колонки kind і discipline
+        у базі обов'язкові з перших версій, тому пишуться постійні значення:
+        'module' (будь-який виріб може входити в склад) і 'mixed'.
+        """
         require_edit(user)
-        if kind not in KIND_LABELS:
-            raise CatalogError(f"Невідомий тип виробу: {kind}")
-        code, name = self._validate_item(code, name, discipline)
+        code, name = self._validate_item(code, name)
+        revision_name = self._check_revision_name(None, revision_name)
         self._check_code_free(code)
+        if folder_id is not None and self.repos.folders.get(folder_id) is None:
+            raise CatalogError("Каталог не знайдено")
         with self.repos.db.transaction():
-            item_id = self.repos.items.add(kind, code, name, discipline, description, user.id)
-            self.repos.revisions.add(item_id, "Перша ревізія", user.id)
+            item_id = self.repos.items.add(
+                KIND_MODULE, code, name, "mixed", description, user.id, folder_id
+            )
+            self.repos.revisions.add(item_id, "", user.id, revision_name)
         return self.get_item(item_id)
 
     def update_item(self, user: User, item_id: int, code: str, name: str,
-                    discipline: str, description: str) -> None:
-        require_item_editable(self.repos, user, item_id)
-        code, name = self._validate_item(code, name, discipline)
+                    description: str) -> None:
+        item = require_item_editable(self.repos, user, item_id)
+        code, name = self._validate_item(code, name)
         self._check_code_free(code, own_id=item_id)
-        self.repos.items.update(item_id, code, name, discipline, description)
+        # discipline не показується в інтерфейсі, тому зберігається як було.
+        self.repos.items.update(item_id, code, name, item.discipline, description)
 
     def delete_item(self, user: User, item_id: int) -> None:
         """Видаляє виріб з усіма ревізіями, якщо його не використовує інший виріб.
@@ -129,20 +151,30 @@ class CatalogService:
         require_revision_editable(self.repos, user, revision_id)
         self.repos.revisions.update_notes(revision_id, notes)
 
-    def new_revision(self, user: User, item_id: int,
+    def rename_revision(self, user: User, revision_id: int, name: str) -> None:
+        """Нова назва ревізії. Лише для чернетки: зафіксована ревізія незмінна."""
+        rev = require_revision_editable(self.repos, user, revision_id)
+        self.repos.revisions.rename(
+            revision_id, self._check_revision_name(rev.item_id, name, revision_id)
+        )
+
+    def new_revision(self, user: User, item_id: int, revision_name: str,
                      base_revision_id: int | None = None) -> Revision:
-        """Нова чернетка як копія base_revision_id (або останньої ревізії).
+        """Нова чернетка з назвою revision_name як копія base_revision_id
+        (або останньої ревізії).
 
         Файли фото і відео не копіюються, лише записи: обидві ревізії
         посилаються на той самий рядок files, а він видаляється лише коли
         посилань не лишилось.
         """
         require_item_editable(self.repos, user, item_id)
+        revision_name = self._check_revision_name(item_id, revision_name)
         base = (get_revision(self.repos, base_revision_id) if base_revision_id
                 else self.latest_revision(item_id))
         with self.repos.db.transaction():
             new_id = self.repos.revisions.add(
-                item_id, f"Створено на основі Р{base.rev_number}" if base else "", user.id
+                item_id, f"Створено на основі {base.label}" if base else "", user.id,
+                revision_name,
             )
             if base is not None:
                 self._copy_content(base.id, new_id)
@@ -187,7 +219,7 @@ class CatalogService:
     def release_revision(self, user: User, revision_id: int) -> Revision:
         """Фіксує ревізію і записує ціну збирання.
 
-        Усі модулі в складі мають бути зафіксовані: інакше ціна і склад
+        Усі вкладені вироби в складі мають бути зафіксовані: інакше ціна і склад
         батьківської ревізії залежали б від чернетки, яку ще можуть змінити.
         """
         rev = require_revision_editable(self.repos, user, revision_id)
@@ -195,7 +227,7 @@ class CatalogService:
             child = get_revision(self.repos, comp.child_revision_id)
             if not child.is_released:
                 raise CatalogError(
-                    f"Модуль {comp.child_code} {child.label} ще чернетка, спершу зафіксуйте його"
+                    f"Виріб {comp.child_code} {child.label} ще чернетка, спершу зафіксуйте його"
                 )
         price = self.compute_price(revision_id)
         self.repos.revisions.mark_released(rev.id, price, user.id)

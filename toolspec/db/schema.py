@@ -5,7 +5,10 @@
 підставляє create_schema через {pk} і {blob}.
 
 Будова даних:
-- items: виріб, тобто оснастка (kind='tool') або модуль (kind='module').
+- folders: каталоги довільної вкладеності (parent_id NULL у кореневих).
+- items: виріб. Колонки kind (tool/module) і discipline лишились від перших
+  версій; інтерфейс їх більше не показує і будь-який виріб може входити в
+  склад іншого. folder_id: каталог виробу, NULL означає «поза каталогами».
   created_by: автор; конструктор може правити лише свої вироби.
   edit_locked=1: адміністратор закрив редагування, правити може лише він.
   Модуль не прив'язаний до однієї оснастки: він входить у склад через
@@ -41,7 +44,7 @@ from __future__ import annotations
 
 from .database import POSTGRES, Database
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -54,6 +57,12 @@ _MIGRATIONS = {
     # Самі файли з data/files переносить services/legacy_files.py, бо шар
     # бази не знає, де лежала папка.
     3: ["ALTER TABLE photos ADD COLUMN file_id INTEGER REFERENCES files(id)"],
+    # v4: каталоги. Таблиця folders створюється з _TABLES, наявні вироби
+    # отримують folder_id NULL, тобто лежать поза каталогами.
+    4: ["ALTER TABLE items ADD COLUMN folder_id INTEGER REFERENCES folders(id)"],
+    # v5: назва ревізії, яку людина вводить сама. У старих ревізіях порожня,
+    # тоді інтерфейс показує номер (Revision.label).
+    5: ["ALTER TABLE item_revisions ADD COLUMN name VARCHAR(100) NOT NULL DEFAULT ''"],
 }
 
 _TABLES = [
@@ -74,6 +83,15 @@ _TABLES = [
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS folders (
+        id {pk},
+        parent_id INTEGER REFERENCES folders(id),
+        name VARCHAR(200) NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        created_by INTEGER REFERENCES users(id)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS items (
         id {pk},
         kind VARCHAR(16) NOT NULL CHECK (kind IN ('tool', 'module')),
@@ -84,7 +102,8 @@ _TABLES = [
         description TEXT NOT NULL DEFAULT '',
         created_at VARCHAR(32) NOT NULL,
         created_by INTEGER REFERENCES users(id),
-        edit_locked INTEGER NOT NULL DEFAULT 0
+        edit_locked INTEGER NOT NULL DEFAULT 0,
+        folder_id INTEGER REFERENCES folders(id)
     )
     """,
     """
@@ -92,6 +111,7 @@ _TABLES = [
         id {pk},
         item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
         rev_number INTEGER NOT NULL,
+        name VARCHAR(100) NOT NULL DEFAULT '',
         status VARCHAR(16) NOT NULL DEFAULT 'draft'
             CHECK (status IN ('draft', 'released')),
         notes TEXT NOT NULL DEFAULT '',
@@ -173,6 +193,8 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_videos_rev ON videos(revision_id)",
     "CREATE INDEX IF NOT EXISTS ix_videos_file ON videos(file_id)",
     "CREATE INDEX IF NOT EXISTS ix_files_sha ON files(sha256)",
+    "CREATE INDEX IF NOT EXISTS ix_items_folder ON items(folder_id)",
+    "CREATE INDEX IF NOT EXISTS ix_folders_parent ON folders(parent_id)",
 ]
 
 

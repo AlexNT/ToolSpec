@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from .database import Database
 from .files_repo import FilesRepo
+from .folders_repo import FoldersRepo
 from .items_repo import ItemsRepo
 from .media_repo import MediaRepo
 from .revisions_repo import RevisionsRepo
@@ -27,6 +28,7 @@ class Repositories:
     spec: SpecRepo
     media: MediaRepo
     files: FilesRepo
+    folders: FoldersRepo
 
 
 def open_database(url: str) -> Repositories:
@@ -41,4 +43,5 @@ def open_database(url: str) -> Repositories:
         spec=SpecRepo(db),
         media=MediaRepo(db),
         files=FilesRepo(db),
+        folders=FoldersRepo(db),
     )

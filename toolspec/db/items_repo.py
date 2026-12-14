@@ -18,6 +18,7 @@ def _to_item(row: dict) -> Item:
         created_by=row["created_by"],
         edit_locked=bool(row["edit_locked"]),
         author_login=row["author_login"] or "",
+        folder_id=row["folder_id"],
     )
 
 
@@ -35,11 +36,20 @@ class ItemsRepo:
         self.db = db
 
     def add(self, kind: str, code: str, name: str, discipline: str,
-            description: str, user_id: int | None) -> int:
+            description: str, user_id: int | None, folder_id: int | None = None) -> int:
         return self.db.insert(
-            "INSERT INTO items (kind, code, name, discipline, description, created_at, created_by)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            (kind, code, name, discipline, description, now_iso(), user_id),
+            "INSERT INTO items (kind, code, name, discipline, description, created_at,"
+            " created_by, folder_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (kind, code, name, discipline, description, now_iso(), user_id, folder_id),
+        )
+
+    def set_folder(self, item_id: int, folder_id: int | None) -> None:
+        self.db.execute("UPDATE items SET folder_id = ? WHERE id = ?", (folder_id, item_id))
+
+    def move_all(self, from_folder_id: int, to_folder_id: int | None) -> None:
+        """Переносить усі вироби каталогу в інший (при видаленні каталогу)."""
+        self.db.execute(
+            "UPDATE items SET folder_id = ? WHERE folder_id = ?", (to_folder_id, from_folder_id)
         )
 
     def update(self, item_id: int, code: str, name: str, discipline: str,
@@ -53,8 +63,12 @@ class ItemsRepo:
         row = self.db.query_one(_SELECT + " WHERE i.id = ?", (item_id,))
         return _to_item(row) if row else None
 
-    def list(self, kind: str | None = None, text: str = "") -> list[Item]:
-        """Список виробів з фільтром за типом і підрядком у коді чи назві.
+    def list(self, kind: str | None = None, text: str = "",
+             folder_ids: list[int] | None = None) -> list[Item]:
+        """Список виробів з фільтрами: тип, підрядок у коді чи назві, каталоги.
+
+        folder_ids None означає «усі вироби»; список означає вироби, що лежать
+        у будь-якому з цих каталогів (підкаталоги викликач додає сам).
 
         LOWER з обох боків замість ILIKE, бо ILIKE є лише в PostgreSQL.
         Вбудований LOWER у SQLite не чіпає кирилицю, тому database.py
@@ -65,6 +79,11 @@ class ItemsRepo:
         if kind:
             sql += " AND i.kind = ?"
             params.append(kind)
+        if folder_ids is not None:
+            if not folder_ids:
+                return []
+            sql += f" AND i.folder_id IN ({', '.join('?' for _ in folder_ids)})"
+            params += list(folder_ids)
         if text:
             sql += " AND (LOWER(i.code) LIKE ? OR LOWER(i.name) LIKE ?)"
             pattern = f"%{text.lower()}%"

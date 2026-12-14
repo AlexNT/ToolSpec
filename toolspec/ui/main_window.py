@@ -1,4 +1,7 @@
-"""Головне вікно: список виробів, дерево складу, картка ревізії і панель дій.
+"""Головне вікно: каталоги, таблиця виробів, дерево складу, картка ревізії, панель дій.
+
+Розкладка зліва направо: дерево каталогів | таблиця виробів над деревом
+складу вибраного виробу | картка ревізії.
 
 Вікно лише з'єднує панелі сигналами і викликає сервіси на кнопках панелі
 інструментів. Окремі панелі лежать у своїх файлах.
@@ -10,12 +13,15 @@ from typing import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QSplitter, QToolBar
+from PySide6.QtWidgets import (
+    QApplication, QInputDialog, QLabel, QMainWindow, QSplitter, QToolBar,
+)
 
-from ..models import KIND_MODULE, KIND_TOOL, ROLE_LABELS
+from ..models import ROLE_LABELS
 from ..services.permissions import can_manage_users
 from .common import Session, confirm, guarded
 from .dialogs import ItemDialog, PasswordDialog
+from .folders_panel import FolderPickDialog, FoldersPanel
 from .items_panel import ItemsPanel
 from .revision_card import RevisionCard
 from .structure_panel import StructurePanel
@@ -39,21 +45,31 @@ class MainWindow(QMainWindow):
             f"ToolSpec: {user.full_name or user.login} ({ROLE_LABELS[user.role]})"
         )
 
+        self.folders = FoldersPanel(session)
         self.items = ItemsPanel(session)
         self.structure = StructurePanel(session)
         self.card = RevisionCard(session)
+        # Середня колонка: таблиця виробів зверху, склад вибраного виробу знизу.
+        # Так ліву частину займають каталоги, а трьох колонок вистачає.
+        middle = QSplitter(Qt.Orientation.Vertical)
+        middle.addWidget(self.items)
+        middle.addWidget(self.structure)
+        middle.setSizes([420, 320])
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.items)
-        splitter.addWidget(self.structure)
+        splitter.addWidget(self.folders)
+        splitter.addWidget(middle)
         splitter.addWidget(self.card)
-        splitter.setSizes([320, 420, 640])
+        splitter.setSizes([260, 560, 640])
         self.setCentralWidget(splitter)
         self._build_toolbar()
 
+        self.folders.folder_selected.connect(self.items.set_folder)
         self.items.item_selected.connect(self._on_item)
         self.structure.revision_selected.connect(self._on_revision)
         self.structure.changed.connect(self._refresh_card)
         self.card.changed.connect(self._refresh_card)
+        # Назва ревізії могла змінитись на вкладці «Загальне».
+        self.card.changed.connect(self.structure.refresh_labels)
 
         self.status_label = QLabel()
         self.statusBar().addWidget(self.status_label)
@@ -76,6 +92,7 @@ class MainWindow(QMainWindow):
         self.new_item_action = add("Новий виріб", self._new_item, edit)
         self.edit_item_action = add("Змінити виріб", self._edit_item, edit)
         self.delete_item_action = add("Видалити виріб", self._delete_item, edit)
+        self.move_item_action = add("Перемістити в каталог", self._move_item, edit)
         bar.addSeparator()
         self.new_rev_action = add("Нова ревізія", self._new_revision, edit)
         self.release_action = add("Зафіксувати ревізію", self._release, edit)
@@ -96,7 +113,8 @@ class MainWindow(QMainWindow):
     def _on_item(self, item_id: int) -> None:
         self.structure.show_item(item_id)
         editable = self.session.can_edit_item(item_id)
-        for action in (self.edit_item_action, self.delete_item_action, self.new_rev_action):
+        for action in (self.edit_item_action, self.delete_item_action, self.new_rev_action,
+                       self.move_item_action):
             action.setEnabled(editable)
         self.lock_action.setEnabled(bool(item_id))
         if item_id:
@@ -124,13 +142,12 @@ class MainWindow(QMainWindow):
     # ---- дії з виробами ----
 
     def _new_item(self) -> None:
-        """Тип (оснастка чи модуль) вибирається в діалозі. Початкове значення
-        береться з фільтра списку: хто дивиться модулі, найчастіше додає модуль."""
-        kind = KIND_MODULE if self.items.kind_combo.currentData() == KIND_MODULE else KIND_TOOL
-        dialog = ItemDialog(kind=kind, parent=self)
+        """Новий виріб потрапляє в каталог, вибраний ліворуч («Усі вироби»: поза каталогами)."""
+        folder_id = self.folders.current_folder_id()
+        dialog = ItemDialog(folder_text=self.session.services.folders.path(folder_id), parent=self)
         if dialog.exec():
             ok, item = guarded(self, lambda: self.session.services.catalog.create_item(
-                self.session.user, **dialog.values()))
+                self.session.user, folder_id=folder_id, **dialog.values()))
             if ok:
                 self.items.reload(item.id)
 
@@ -142,7 +159,6 @@ class MainWindow(QMainWindow):
         dialog = ItemDialog(item, parent=self)
         if dialog.exec():
             values = dialog.values()
-            values.pop("kind")
             ok, _ = guarded(self, lambda: self.session.services.catalog.update_item(
                 self.session.user, item_id, **values))
             if ok:
@@ -157,13 +173,30 @@ class MainWindow(QMainWindow):
         if ok:
             self.items.reload()
 
+    def _move_item(self) -> None:
+        item_id = self.items.current_item_id()
+        if not item_id:
+            return
+        item = self.session.services.catalog.get_item(item_id)
+        dialog = FolderPickDialog(self.session, item.folder_id, self)
+        if dialog.exec():
+            ok, _ = guarded(self, lambda: self.session.services.folders.move_item(
+                self.session.user, item_id, dialog.folder_id()))
+            if ok:
+                self.items.reload(item_id)
+
     # ---- дії з ревізіями ----
 
     def _new_revision(self) -> None:
+        """Назву нової ревізії людина вводить сама; порожню сервіс не прийме."""
         item_id = self.items.current_item_id()
         base = self.structure.current_revision_id() or None
+        name, entered = QInputDialog.getText(
+            self, "Нова ревізія", "Назва ревізії (копія вибраної ревізії):")
+        if not entered:
+            return
         ok, rev = guarded(self, lambda: self.session.services.catalog.new_revision(
-            self.session.user, item_id, base))
+            self.session.user, item_id, name, base))
         if ok:
             self.structure.show_item(item_id, rev.id)
 

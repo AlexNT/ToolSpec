@@ -21,6 +21,7 @@ def _to_revision(row: dict) -> Revision:
         assembly_price_cents=row["assembly_price_cents"],
         created_at=row["created_at"],
         released_at=row["released_at"],
+        name=row["name"],
     )
 
 
@@ -40,16 +41,20 @@ class RevisionsRepo:
 
     # ---- ревізії ----
 
-    def add(self, item_id: int, notes: str, user_id: int | None) -> int:
-        """Нова чернетка з наступним номером для цього виробу."""
+    def add(self, item_id: int, notes: str, user_id: int | None, name: str = "") -> int:
+        """Нова чернетка з наступним номером для цього виробу.
+
+        Номер (rev_number) лишається для порядку ревізій, людина бачить name.
+        """
         row = self.db.query_one(
             "SELECT COALESCE(MAX(rev_number), 0) AS m FROM item_revisions WHERE item_id = ?",
             (item_id,),
         )
         return self.db.insert(
-            "INSERT INTO item_revisions (item_id, rev_number, status, notes, created_at, created_by)"
-            " VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-            (item_id, int(row["m"]) + 1, STATUS_DRAFT, notes, now_iso(), user_id),
+            "INSERT INTO item_revisions"
+            " (item_id, rev_number, name, status, notes, created_at, created_by)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (item_id, int(row["m"]) + 1, name, STATUS_DRAFT, notes, now_iso(), user_id),
         )
 
     def get(self, revision_id: int) -> Revision | None:
@@ -61,6 +66,9 @@ class RevisionsRepo:
             "SELECT * FROM item_revisions WHERE item_id = ? ORDER BY rev_number", (item_id,)
         )
         return [_to_revision(r) for r in rows]
+
+    def rename(self, revision_id: int, name: str) -> None:
+        self.db.execute("UPDATE item_revisions SET name = ? WHERE id = ?", (name, revision_id))
 
     def update_notes(self, revision_id: int, notes: str) -> None:
         self.db.execute("UPDATE item_revisions SET notes = ? WHERE id = ?", (notes, revision_id))
@@ -116,7 +124,7 @@ class RevisionsRepo:
         """Де використовується виріб: код, назва і ревізія батьківського виробу."""
         return self.db.query_all(
             """
-            SELECT DISTINCT pi.id AS item_id, pi.code, pi.name, pr.rev_number
+            SELECT DISTINCT pi.id AS item_id, pi.code, pi.name, pr.rev_number, pr.name AS rev_name
             FROM revision_components c
             JOIN item_revisions cr ON cr.id = c.child_revision_id
             JOIN item_revisions pr ON pr.id = c.revision_id

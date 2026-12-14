@@ -1,7 +1,7 @@
 """Середня панель: вибір ревізії виробу і дерево його складу.
 
-Клік по вузлу дерева відкриває в картці ревізію саме цього модуля, тому
-специфікацію вкладеного модуля видно, не шукаючи його в списку.
+Клік по вузлу дерева відкриває в картці ревізію саме цього виробу, тому
+специфікацію вкладеного виробу видно, не шукаючи його в списку.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from ..models import KIND_LABELS, STATUS_LABELS
+from ..models import STATUS_LABELS
 from ..services.catalog_service import TreeNode
 from .common import Session, confirm, guarded
 from .dialogs import ComponentDialog
@@ -38,7 +38,7 @@ class StructurePanel(QWidget):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Виріб", "Ревізія", "К-сть", "Статус"])
         self.tree.setColumnWidth(0, 260)
-        self.add_btn = QPushButton("Додати модуль")
+        self.add_btn = QPushButton("Додати виріб у склад")
         self.remove_btn = QPushButton("Прибрати зі складу")
 
         top = QHBoxLayout()
@@ -74,7 +74,7 @@ class StructurePanel(QWidget):
         if item_id:
             catalog = self.session.services.catalog
             item = catalog.get_item(item_id)
-            self.title.setText(f"{KIND_LABELS[item.kind]} {item.code}: {item.name}")
+            self.title.setText(f"Склад виробу {item.code}: {item.name}")
             for rev in catalog.list_revisions(item_id):
                 self.revision_combo.addItem(f"{rev.label} ({STATUS_LABELS[rev.status]})", rev.id)
             index = self.revision_combo.findData(revision_id) if revision_id else -1
@@ -85,6 +85,14 @@ class StructurePanel(QWidget):
             self.title.setText("Виберіть виріб у списку")
         self.revision_combo.blockSignals(False)
         self._on_revision()
+
+    def refresh_labels(self) -> None:
+        """Оновлює підписи ревізій у списку (після перейменування), не змінюючи вибору."""
+        catalog = self.session.services.catalog
+        for index in range(self.revision_combo.count()):
+            rev = catalog.get_revision(self.revision_combo.itemData(index))
+            self.revision_combo.setItemText(index, f"{rev.label} ({STATUS_LABELS[rev.status]})")
+        self._fill_tree()
 
     def _on_revision(self, *_args) -> None:
         self._fill_tree()
@@ -121,7 +129,7 @@ class StructurePanel(QWidget):
         """id рядка складу, якщо вибрано прямого нащадка кореня.
 
         Прибирати можна лише прямі компоненти ревізії, вибраної вгорі: глибші
-        вузли належать складу іншого модуля і правляться в його ревізії.
+        вузли належать складу іншого виробу і правляться в його ревізії.
         """
         current = self.tree.currentItem()
         if current is None or current.parent() is None or current.parent().parent() is not None:
@@ -149,7 +157,7 @@ class StructurePanel(QWidget):
 
     def _remove_component(self) -> None:
         component_id = self._selected_root_component()
-        if component_id is None or not confirm(self, "Прибрати модуль зі складу ревізії?"):
+        if component_id is None or not confirm(self, "Прибрати виріб зі складу ревізії?"):
             return
         ok, _ = guarded(self, lambda: self.session.services.composition.remove_component(
             self.session.user, component_id))

@@ -1,4 +1,4 @@
-"""Діалоги введення даних: виріб, рядок специфікації, модуль у склад, пароль.
+"""Діалоги введення даних: виріб, рядок специфікації, виріб у склад, пароль.
 
 Діалоги лише збирають значення у values(). Зберігає їх викликач через
 сервіс, тож перевірка правил одна, у сервісі.
@@ -7,12 +7,12 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLineEdit,
+    QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit,
     QPlainTextEdit, QSpinBox, QVBoxLayout,
 )
 
 from ..models import (
-    DISCIPLINE_LABELS, KIND_LABELS, KIND_MODULE, LINE_TYPE_LABELS, Item, SpecLine,
+    LINE_TYPE_LABELS, Item, SpecLine,
     format_money, parse_money,
 )
 from ..services import AppServices
@@ -48,32 +48,38 @@ class _FormDialog(QDialog):
 
 
 class ItemDialog(_FormDialog):
-    """Створення або правка оснастки чи модуля. Тип міняти після створення не можна,
-    бо модуль уже може стояти в складі інших виробів."""
+    """Створення або правка виробу: позначення, назва, опис.
 
-    def __init__(self, item: Item | None = None, kind: str = KIND_MODULE, parent=None):
+    folder_text: у який каталог потрапить новий виріб, лише для показу.
+    """
+
+    def __init__(self, item: Item | None = None, folder_text: str = "", parent=None):
         super().__init__("Виріб", parent)
-        self.kind_combo = _combo(KIND_LABELS, item.kind if item else kind)
-        self.kind_combo.setEnabled(item is None)
         self.code_edit = QLineEdit(item.code if item else "")
         self.name_edit = QLineEdit(item.name if item else "")
-        self.discipline_combo = _combo(DISCIPLINE_LABELS, item.discipline if item else None)
         self.description_edit = QPlainTextEdit(item.description if item else "")
-        self.form.addRow("Тип", self.kind_combo)
+        # Назва першої ревізії потрібна лише при створенні; далі її правлять
+        # на вкладці «Загальне», поки ревізія чернетка.
+        self.revision_edit = QLineEdit() if item is None else None
+        if item is None:
+            self.form.addRow("Каталог", QLabel(folder_text or "поза каталогами"))
         self.form.addRow("Позначення", self.code_edit)
         self.form.addRow("Назва", self.name_edit)
-        self.form.addRow("Напрям", self.discipline_combo)
+        if self.revision_edit is not None:
+            self.revision_edit.setPlaceholderText("обов'язково, наприклад «Дослідний зразок»")
+            self.form.addRow("Назва ревізії", self.revision_edit)
         self.form.addRow("Опис", self.description_edit)
         self.resize(450, 320)
 
     def values(self) -> dict:
-        return {
-            "kind": self.kind_combo.currentData(),
+        values = {
             "code": self.code_edit.text(),
             "name": self.name_edit.text(),
-            "discipline": self.discipline_combo.currentData(),
             "description": self.description_edit.toPlainText(),
         }
+        if self.revision_edit is not None:
+            values["revision_name"] = self.revision_edit.text()
+        return values
 
 
 class SpecLineDialog(_FormDialog):
@@ -122,20 +128,24 @@ class SpecLineDialog(_FormDialog):
 
 
 class ComponentDialog(_FormDialog):
-    """Вибір модуля, його ревізії і кількості для додавання в склад."""
+    """Вибір виробу, його ревізії і кількості для додавання в склад.
+
+    Пропонуються всі вироби, крім поточного. Цикл (виріб, що вже містить
+    поточний) відсіює сервіс при збереженні.
+    """
 
     def __init__(self, services: AppServices, exclude_item_id: int, parent=None):
-        super().__init__("Додати модуль у склад", parent)
+        super().__init__("Додати виріб у склад", parent)
         self.services = services
         self.module_combo = QComboBox()
-        for item in services.catalog.list_items(kind=KIND_MODULE):
+        for item in services.catalog.list_items():
             if item.id != exclude_item_id:
                 self.module_combo.addItem(f"{item.code}  {item.name}", item.id)
         self.revision_combo = QComboBox()
         self.quantity_spin = QSpinBox()
         self.quantity_spin.setRange(1, 100_000)
         self.note_edit = QLineEdit()
-        self.form.addRow("Модуль", self.module_combo)
+        self.form.addRow("Виріб", self.module_combo)
         self.form.addRow("Ревізія", self.revision_combo)
         self.form.addRow("Кількість", self.quantity_spin)
         self.form.addRow("Примітка", self.note_edit)

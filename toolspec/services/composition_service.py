@@ -1,4 +1,4 @@
-"""Наповнення чернетки ревізії: склад із модулів і специфікація. Фото і відео
+"""Наповнення чернетки ревізії: склад із вкладених виробів і специфікація. Фото і відео
 в media_service.py.
 
 Усі зміни дозволені лише в чернетці і лише тому, хто може правити виріб:
@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from ..db import Repositories
-from ..models import KIND_MODULE, LINE_TYPE_LABELS, Component, SpecLine, User
+from ..models import LINE_TYPE_LABELS, Component, SpecLine, User
 from .guards import CatalogError, get_revision, require_revision_editable
 
 
@@ -25,15 +25,12 @@ class CompositionService:
     def add_component(self, user: User, revision_id: int, child_revision_id: int,
                       quantity: int = 1, note: str = "") -> int:
         parent = require_revision_editable(self.repos, user, revision_id)
-        child = get_revision(self.repos, child_revision_id)
-        child_item = self.repos.items.get(child.item_id)
-        if child_item.kind != KIND_MODULE:
-            # Оснастка є кінцевим виробом і в інший виріб не входить.
-            raise CatalogError("До складу можна додати лише модуль")
+        get_revision(self.repos, child_revision_id)  # перевірка, що ревізія існує
+        # Будь-який виріб може входити в склад іншого; заборонено лише цикл.
         if quantity < 1:
             raise CatalogError("Кількість має бути не менше 1")
         if self._contains_item(child_revision_id, parent.item_id):
-            raise CatalogError("Модуль уже містить цей виріб у своєму складі, вийде цикл")
+            raise CatalogError("Вибраний виріб уже містить цей виріб у своєму складі, вийде цикл")
         return self.repos.revisions.add_component(revision_id, child_revision_id, quantity, note)
 
     def _contains_item(self, revision_id: int, item_id: int) -> bool:

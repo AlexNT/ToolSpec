@@ -24,8 +24,8 @@ def qapp():
 
 
 def _fill(services, user, photo_file):
-    module = services.catalog.create_item(user, KIND_MODULE, "М-1", "Плата керування", "electronic")
-    tool = services.catalog.create_item(user, KIND_TOOL, "ОС-1", "Стенд перевірки", "mixed")
+    module = services.catalog.create_item(user, "М-1", "Плата керування", revision_name="А")
+    tool = services.catalog.create_item(user, "ОС-1", "Стенд перевірки", revision_name="А")
     m_rev = services.catalog.list_revisions(module.id)[0]
     t_rev = services.catalog.list_revisions(tool.id)[0]
     line = services.composition.add_line(user, m_rev.id, name="Резистор", quantity=10,
@@ -126,7 +126,7 @@ def test_theme_toggle_changes_palette_and_reports(qapp, services, designer):
 def test_paste_photo_from_clipboard(qapp, services, designer):
     from PySide6.QtGui import QColor, QImage
 
-    module = services.catalog.create_item(designer, KIND_MODULE, "М-9", "Модуль", "mixed")
+    module = services.catalog.create_item(designer, "М-9", "Модуль", revision_name="А")
     rev = services.catalog.list_revisions(module.id)[0]
     window = MainWindow(Session(services, designer))
     tab = window.card.photos
@@ -141,13 +141,13 @@ def test_paste_photo_from_clipboard(qapp, services, designer):
 
 
 def test_author_column_and_lock_button(qapp, services, admin, designer):
-    services.catalog.create_item(designer, KIND_TOOL, "ОС-7", "Стенд", "mixed")
+    services.catalog.create_item(designer, "ОС-7", "Стенд", revision_name="А")
     window = MainWindow(Session(services, admin))
     row = window.items.list.topLevelItem(0)
-    assert row.text(4) == "kostya" and row.text(5) == "відкрито"
+    assert row.text(3) == "kostya" and row.text(4) == "відкрито"
     window.items.list.setCurrentItem(row)
     window.lock_action.trigger()
-    assert window.items.list.topLevelItem(0).text(5) == "закрито"
+    assert window.items.list.topLevelItem(0).text(4) == "закрито"
     window.close()
     # Конструктор бачить закритий виріб лише для читання.
     window = MainWindow(Session(services, designer))
@@ -155,3 +155,47 @@ def test_author_column_and_lock_button(qapp, services, admin, designer):
     assert not window.edit_item_action.isEnabled()
     assert not window.lock_action.isVisible()
     window.close()
+
+
+def test_folders_panel_filters_items(qapp, services, designer):
+    folder = services.folders.create(designer, "Стенди")
+    sub = services.folders.create(designer, "Електроніка", folder)
+    services.catalog.create_item(designer, "ОС-1", "У підкаталозі", folder_id=sub, revision_name="А")
+    services.catalog.create_item(designer, "ОС-2", "Поза каталогами", revision_name="А")
+    window = MainWindow(Session(services, designer))
+    tree = window.folders.tree
+    root = tree.topLevelItem(0)
+    assert root.text(0) == "Усі вироби" and root.child(0).text(0) == "Стенди"
+    assert window.items.list.topLevelItemCount() == 2
+    tree.setCurrentItem(root.child(0))  # каталог разом з підкаталогом
+    assert window.items.list.topLevelItemCount() == 1
+    assert window.items.list.topLevelItem(0).text(2) == "Стенди / Електроніка"
+    # Новий виріб створюється у вибраному каталозі.
+    assert window.folders.current_folder_id() == folder
+    window.close()
+
+
+def test_light_theme_is_light_and_dark_is_dark(qapp):
+    """Світла тема не повинна брати системну темну палітру Windows."""
+    from PySide6.QtGui import QPalette
+
+    from toolspec.ui.theme import DARK, LIGHT, apply_theme
+
+    apply_theme(qapp, DARK)
+    for role in (QPalette.ColorRole.Window, QPalette.ColorRole.Base, QPalette.ColorRole.Button):
+        assert qapp.palette().color(role).lightness() < 80
+    apply_theme(qapp, LIGHT)
+    for role in (QPalette.ColorRole.Window, QPalette.ColorRole.Base, QPalette.ColorRole.Button):
+        assert qapp.palette().color(role).lightness() > 200
+    assert qapp.palette().color(QPalette.ColorRole.Text).lightness() < 60
+
+
+def test_new_item_dialog_has_revision_name(qapp):
+    from toolspec.ui.dialogs import ItemDialog
+
+    dialog = ItemDialog(folder_text="Стенди")
+    dialog.code_edit.setText("ОС-5")
+    dialog.name_edit.setText("Стенд")
+    dialog.revision_edit.setText("Дослідний")
+    assert dialog.values()["revision_name"] == "Дослідний"
+    assert ItemDialog(item=None).revision_edit is not None

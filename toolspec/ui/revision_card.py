@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QFormLayout, QLabel, QListWidget, QPlainTextEdit, QPushButton, QTabWidget,
+    QFormLayout, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QPushButton, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
-from ..models import DISCIPLINE_LABELS, KIND_LABELS, STATUS_LABELS, format_money
+from ..models import STATUS_LABELS, format_money
 from .common import Session, guarded
 from .photos_tab import PhotosTab
 from .spec_tab import LinksTab, SpecTab
@@ -25,7 +25,7 @@ class OverviewTab(QWidget):
         self.session = session
         self.revision_id = 0
         self.labels = {key: QLabel() for key in (
-            "item", "kind", "discipline", "revision", "status", "created", "released", "price",
+            "item", "folder", "status", "created", "released", "price",
         )}
         for label in self.labels.values():
             label.setWordWrap(True)
@@ -33,17 +33,18 @@ class OverviewTab(QWidget):
         self.description.setWordWrap(True)
         self.notes_edit = QPlainTextEdit()
         self.notes_edit.setMaximumHeight(90)
-        self.save_notes_btn = QPushButton("Зберегти примітки")
+        # Назва ревізії вводиться вручну і правиться, поки ревізія чернетка.
+        self.rev_name_edit = QLineEdit()
+        self.save_notes_btn = QPushButton("Зберегти назву і примітки")
         self.save_notes_btn.setVisible(session.can_edit)
         self.used_in = QListWidget()
         self.used_in.setMaximumHeight(110)
 
         form = QFormLayout()
         form.addRow("Виріб", self.labels["item"])
-        form.addRow("Тип", self.labels["kind"])
-        form.addRow("Напрям", self.labels["discipline"])
+        form.addRow("Каталог", self.labels["folder"])
         form.addRow("Опис", self.description)
-        form.addRow("Ревізія", self.labels["revision"])
+        form.addRow("Ревізія", self.rev_name_edit)
         form.addRow("Статус", self.labels["status"])
         form.addRow("Створена", self.labels["created"])
         form.addRow("Зафіксована", self.labels["released"])
@@ -67,16 +68,18 @@ class OverviewTab(QWidget):
                 label.clear()
             self.description.clear()
             self.notes_edit.clear()
+            self.rev_name_edit.clear()
+            self.rev_name_edit.setReadOnly(True)
             self.save_notes_btn.setEnabled(False)
             return
         catalog = self.session.services.catalog
         rev = catalog.get_revision(revision_id)
         item = catalog.get_item(rev.item_id)
         self.labels["item"].setText(f"{item.code}  {item.name}")
-        self.labels["kind"].setText(KIND_LABELS[item.kind])
-        self.labels["discipline"].setText(DISCIPLINE_LABELS[item.discipline])
+        self.labels["folder"].setText(
+            self.session.services.folders.path(item.folder_id) or "поза каталогами")
         self.description.setText(item.description or "-")
-        self.labels["revision"].setText(rev.label)
+        self.rev_name_edit.setText(rev.label)
         self.labels["status"].setText(STATUS_LABELS[rev.status])
         self.labels["created"].setText(rev.created_at.replace("T", " ")[:16] + " UTC")
         self.labels["released"].setText(
@@ -92,13 +95,20 @@ class OverviewTab(QWidget):
         self.notes_edit.setPlainText(rev.notes)
         editable = self.session.can_edit_revision(revision_id)
         self.notes_edit.setReadOnly(not editable)
+        self.rev_name_edit.setReadOnly(not editable)
         self.save_notes_btn.setEnabled(editable)
         for row in catalog.where_used(item.id):
-            self.used_in.addItem(f"{row['code']}  {row['name']}  Р{row['rev_number']}")
+            self.used_in.addItem(
+                f"{row['code']}  {row['name']}  {row['rev_name'] or 'Р' + str(row['rev_number'])}")
 
     def _save_notes(self) -> None:
-        ok, _ = guarded(self, lambda: self.session.services.catalog.update_notes(
-            self.session.user, self.revision_id, self.notes_edit.toPlainText()))
+        catalog, user = self.session.services.catalog, self.session.user
+
+        def save() -> None:
+            catalog.rename_revision(user, self.revision_id, self.rev_name_edit.text())
+            catalog.update_notes(user, self.revision_id, self.notes_edit.toPlainText())
+
+        ok, _ = guarded(self, save)
         if ok:
             self.changed.emit()
 

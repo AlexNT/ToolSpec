@@ -64,6 +64,16 @@ class Item:
     created_by: int | None = None   # id автора
     edit_locked: bool = False       # редагування закрив адміністратор
     author_login: str = ""          # логін автора, лише для показу (JOIN з users)
+    folder_id: int | None = None    # каталог; None означає «поза каталогами»
+
+
+@dataclass
+class Folder:
+    """Каталог виробів. parent_id None у каталогів верхнього рівня."""
+
+    id: int
+    parent_id: int | None
+    name: str
 
 
 @dataclass
@@ -77,10 +87,12 @@ class Revision:
     created_at: str
     released_at: str | None
 
+    name: str = ""  # назва, введена вручну; порожня лише у ревізіях до версії 5
+
     @property
     def label(self) -> str:
-        """Позначення ревізії для людини: Р1, Р2..."""
-        return f"Р{self.rev_number}"
+        """Назва ревізії для показу. Для старих ревізій без назви: Р1, Р2..."""
+        return self.name or f"Р{self.rev_number}"
 
     @property
     def is_released(self) -> bool:

@@ -29,7 +29,10 @@ def open_main_window(session: Session, theme: str = LIGHT,
 
 
 def run(base_dir: Path) -> int:
-    """Повертає код завершення процесу. 0 також тоді, коли вхід скасовано."""
+    """base_dir: папка даних (toolspec/paths.py), де toolspec.json і база.
+
+    Повертає код завершення процесу. 0 також тоді, коли вхід скасовано.
+    """
     app = QApplication(sys.argv)
     app.setApplicationName("ToolSpec")
     # Іконка застосунку діє на всі вікна, включно з діалогом входу.

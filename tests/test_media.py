@@ -12,7 +12,7 @@ from toolspec.services.media_limits import MediaError
 
 @pytest.fixture
 def rev(services, designer):
-    item = services.catalog.create_item(designer, KIND_MODULE, "М-1", "Модуль", "mixed")
+    item = services.catalog.create_item(designer, "М-1", "Модуль", revision_name="А")
     return services.catalog.list_revisions(item.id)[0]
 
 
@@ -44,7 +44,7 @@ def test_photos_and_videos_shared_with_new_revision(services, designer, rev, pho
     media = services.media
     media.add_photo(designer, rev.id, photo_file)
     media.add_video(designer, rev.id, video_file, "Робота стенда")
-    rev2 = services.catalog.new_revision(designer, rev.item_id)
+    rev2 = services.catalog.new_revision(designer, rev.item_id, "Б")
     assert len(media.list_photos(rev2.id)) == 1
     assert [v.caption for v in media.list_videos(rev2.id)] == ["Робота стенда"]
     assert services.repos.files.count() == 2  # не скопійовано, а спільне
@@ -61,7 +61,7 @@ def test_photos_and_videos_shared_with_new_revision(services, designer, rev, pho
 
 def test_delete_revision_and_item_clean_files(services, designer, rev, photo_file, video_file):
     media = services.media
-    rev2 = services.catalog.new_revision(designer, rev.item_id)
+    rev2 = services.catalog.new_revision(designer, rev.item_id, "Б")
     media.add_video(designer, rev2.id, video_file)
     services.catalog.delete_revision(designer, rev2.id)
     assert services.repos.files.count() == 0

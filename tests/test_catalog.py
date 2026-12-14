@@ -8,7 +8,7 @@ from toolspec.services.permissions import AccessDenied
 
 
 def make(services, user, kind, code, discipline="mechanical"):
-    return services.catalog.create_item(user, kind, code, f"Виріб {code}", discipline)
+    return services.catalog.create_item(user, code, f"Виріб {code}", revision_name="А")
 
 
 def first_rev(services, item):
@@ -37,9 +37,9 @@ def test_viewer_cannot_edit(services, designer, viewer):
 
 
 def test_search_is_case_insensitive_for_cyrillic(services, designer):
-    services.catalog.create_item(designer, KIND_TOOL, "ОС-1", "Плита притискна", "mechanical")
+    services.catalog.create_item(designer, "ОС-1", "Плита притискна", revision_name="А")
     assert len(services.catalog.list_items(text="плита")) == 1
-    assert len(services.catalog.list_items(kind=KIND_MODULE, text="плита")) == 0
+    assert len(services.catalog.list_items(text="шафа")) == 0
 
 
 def test_module_shared_between_tools_and_tree(services, designer):
@@ -63,18 +63,18 @@ def test_module_shared_between_tools_and_tree(services, designer):
     assert tree.children[0].children[0].quantity == 2
 
 
-def test_cycle_and_tool_as_component_rejected(services, designer):
+def test_cycle_rejected_any_item_can_be_component(services, designer):
     m1 = make(services, designer, KIND_MODULE, "М-1")
     m2 = make(services, designer, KIND_MODULE, "М-2")
-    tool = make(services, designer, KIND_TOOL, "ОС-1")
+    other = make(services, designer, KIND_TOOL, "ОС-1")
     r1, r2 = first_rev(services, m1), first_rev(services, m2)
     services.composition.add_component(designer, r1.id, r2.id)
     with pytest.raises(CatalogError):
         services.composition.add_component(designer, r2.id, r1.id)
     with pytest.raises(CatalogError):
         services.composition.add_component(designer, r1.id, r1.id)
-    with pytest.raises(CatalogError):
-        services.composition.add_component(designer, r1.id, first_rev(services, tool).id)
+    # Поділу на оснастки й модулі немає: будь-який виріб іде в склад.
+    services.composition.add_component(designer, r1.id, first_rev(services, other).id)
 
 
 def test_price_release_and_history(services, designer):
@@ -103,7 +103,7 @@ def test_price_release_and_history(services, designer):
         comp.add_line(designer, m_rev.id, name="Шайба")
 
     # Нова ревізія модуля з дорожчим гвинтом не змінює стару ціну оснастки.
-    m_rev2 = services.catalog.new_revision(designer, module.id)
+    m_rev2 = services.catalog.new_revision(designer, module.id, "Б")
     assert m_rev2.rev_number == 2
     lines = comp.list_lines(m_rev2.id)
     assert [line.name for line in lines] == ["Гвинт М3", "Кабель"]
@@ -134,3 +134,25 @@ def test_cannot_delete_used_module(services, designer):
     services.catalog.delete_item(designer, tool.id)
     services.catalog.delete_item(designer, module.id)
     assert services.catalog.list_items() == []
+
+
+def test_revision_name_is_manual_required_and_editable_until_release(services, designer):
+    with pytest.raises(CatalogError, match="назву ревізії"):
+        services.catalog.create_item(designer, "ОС-9", "Без назви ревізії")
+    with pytest.raises(CatalogError, match="назву ревізії"):
+        services.catalog.create_item(designer, "ОС-9", "Пробіли", revision_name="   ")
+    item = services.catalog.create_item(designer, "ОС-9", "Стенд", revision_name="Дослідний")
+    rev = first_rev(services, item)
+    assert rev.label == "Дослідний"
+    with pytest.raises(CatalogError, match="назву ревізії"):
+        services.catalog.new_revision(designer, item.id, "")
+    with pytest.raises(CatalogError, match="вже є"):
+        services.catalog.new_revision(designer, item.id, "дослідний")
+    services.catalog.rename_revision(designer, rev.id, "Дослідний 1")
+    assert services.catalog.get_revision(rev.id).label == "Дослідний 1"
+    services.catalog.release_revision(designer, rev.id)
+    with pytest.raises(CatalogError, match="зафіксована"):
+        services.catalog.rename_revision(designer, rev.id, "Інша")
+    rev2 = services.catalog.new_revision(designer, item.id, "Серійний")
+    assert [r.label for r in services.catalog.list_revisions(item.id)] == ["Дослідний 1", "Серійний"]
+    assert rev2.rev_number == 2  # номер лишається для порядку, але не підставляється в назву

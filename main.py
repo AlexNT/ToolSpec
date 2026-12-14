@@ -1,15 +1,19 @@
 """Точка входу ToolSpec. Лише запускає інтерфейс; уся логіка в пакеті toolspec.
 
-Робоча папка програми (де лежать toolspec.json, база і фото):
-- при запуску з вихідних кодів це папка цього файлу;
-- у зібраному exe це папка, де лежить сам ToolSpec.exe. __file__ там
-  вказує в тимчасову папку, куди PyInstaller розпаковує програму, і дані
-  зникли б після закриття, тому береться sys.executable.
+Дві різні папки:
+- папка програми (app_dir): де лежить main.py або ToolSpec.exe. Звідти
+  лише копіюються дані старих версій, які тримали базу поруч з exe;
+- папка даних (toolspec/paths.py): %APPDATA%\\ToolSpec або TOOLSPEC_DATA_DIR.
+  Там toolspec.json і база. Перезбірка exe цю папку не чіпає.
+
+У зібраному exe __file__ вказує в тимчасову папку, куди PyInstaller
+розпаковує програму, тому папка exe береться з sys.executable.
 """
 
 import sys
 from pathlib import Path
 
+from toolspec.paths import prepare_data_dir
 from toolspec.ui.app import run
 
 
@@ -20,4 +24,4 @@ def app_dir() -> Path:
 
 
 if __name__ == "__main__":
-    sys.exit(run(app_dir()))
+    sys.exit(run(prepare_data_dir(app_dir())))

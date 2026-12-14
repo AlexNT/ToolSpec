@@ -10,6 +10,7 @@ from ..db import Repositories, open_database
 from .auth_service import AuthService
 from .catalog_service import CatalogService
 from .composition_service import CompositionService
+from .folder_service import FolderService
 from .legacy_files import migrate_legacy_files
 from .media_service import MediaService
 
@@ -20,6 +21,7 @@ class AppServices:
     auth: AuthService
     catalog: CatalogService
     composition: CompositionService
+    folders: FolderService
     media: MediaService
 
     def close(self) -> None:
@@ -38,5 +40,6 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
         auth=AuthService(repos),
         catalog=CatalogService(repos),
         composition=CompositionService(repos),
+        folders=FolderService(repos),
         media=MediaService(repos, temp_dir),
     )
