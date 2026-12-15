@@ -15,6 +15,8 @@ def _to_user(row: dict) -> User:
         full_name=row["full_name"],
         role=row["role"],
         is_active=bool(row["is_active"]),
+        email=row.get("email") or "",
+        pending=bool(row.get("pending") or 0),
     )
 
 
@@ -39,6 +41,25 @@ class UsersRepo:
             return None
         return _to_user(row), row["password_hash"]
 
+    def add_pending(self, email: str, full_name: str, role: str) -> int:
+        """Запит на доступ після першого входу через Google: вимкнений, чекає схвалення.
+
+        Логін дорівнює пошті (він теж унікальний), пароль порожній: вхід
+        паролем для такого запису неможливий, бо порожній хеш не перевіриться.
+        """
+        return self.db.insert(
+            "INSERT INTO users (login, full_name, password_hash, role, is_active, created_at,"
+            " email, pending) VALUES (?, ?, '', ?, 0, ?, ?, 1) RETURNING id",
+            (email, full_name, role, now_iso(), email),
+        )
+
+    def get_by_email(self, email: str) -> User | None:
+        row = self.db.query_one("SELECT * FROM users WHERE email = ?", (email,))
+        return _to_user(row) if row else None
+
+    def set_email(self, user_id: int, email: str) -> None:
+        self.db.execute("UPDATE users SET email = ? WHERE id = ?", (email, user_id))
+
     def get(self, user_id: int) -> User | None:
         row = self.db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
         return _to_user(row) if row else None
@@ -47,8 +68,9 @@ class UsersRepo:
         return [_to_user(r) for r in self.db.query_all("SELECT * FROM users ORDER BY login")]
 
     def update(self, user_id: int, full_name: str, role: str, is_active: bool) -> None:
+        """Правка адміністратором. pending скидається: збереження і є розгляд запиту."""
         self.db.execute(
-            "UPDATE users SET full_name = ?, role = ?, is_active = ? WHERE id = ?",
+            "UPDATE users SET full_name = ?, role = ?, is_active = ?, pending = 0 WHERE id = ?",
             (full_name, role, int(is_active), user_id),
         )
 

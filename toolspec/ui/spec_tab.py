@@ -1,4 +1,4 @@
-"""Вкладки картки ревізії: специфікація і посилання на комплектуючі."""
+"""Вкладки картки виробу: специфікація і посилання на комплектуючі."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from ..models import LINE_TYPE_LABELS, SpecLine, format_money
 from .common import Session, confirm, guarded
 from .dialogs import SpecLineDialog
 
-_HEADERS = ["№", "Позначення", "Назва", "Тип", "К-сть", "Од.", "Ціна", "Сума", "Посилання", "Примітка"]
+_HEADERS = ["№", "Позначення", "Назва", "Тип", "К-сть", "Од.", "Ціна", "Сума", "Бухг.",
+            "Посилання", "Примітка"]
 
 
 def _cell(text: str, line_id: int | None = None) -> QTableWidgetItem:
@@ -72,14 +73,15 @@ class SpecTab(QWidget):
         self._fill()
 
     def _fill(self) -> None:
-        lines = self.session.services.composition.list_lines(self.revision_id) if self.revision_id else []
+        lines = self.session.services.spec.list_lines(self.revision_id) if self.revision_id else []
         self.table.setRowCount(len(lines))
         for row, line in enumerate(lines):
             values = [
                 str(line.position), line.designation, line.name,
                 LINE_TYPE_LABELS.get(line.line_type, line.line_type),
                 _qty(line.quantity), line.unit, format_money(line.unit_price_cents),
-                format_money(line.total_cents), line.url, line.note,
+                format_money(line.total_cents), "так" if line.to_accounting else "-",
+                line.url, line.note,
             ]
             for col, text in enumerate(values):
                 self.table.setItem(row, col, _cell(text, line.id if col == 0 else None))
@@ -97,7 +99,7 @@ class SpecTab(QWidget):
     def _add(self) -> None:
         dialog = SpecLineDialog(parent=self)
         if dialog.exec():
-            ok, _ = guarded(self, lambda: self.session.services.composition.add_line(
+            ok, _ = guarded(self, lambda: self.session.services.spec.add_line(
                 self.session.user, self.revision_id, **dialog.values()))
             if ok:
                 self._fill()
@@ -109,7 +111,7 @@ class SpecTab(QWidget):
             return
         dialog = SpecLineDialog(line, parent=self)
         if dialog.exec():
-            ok, _ = guarded(self, lambda: self.session.services.composition.update_line(
+            ok, _ = guarded(self, lambda: self.session.services.spec.update_line(
                 self.session.user, line.id, **dialog.values()))
             if ok:
                 self._fill()
@@ -119,7 +121,7 @@ class SpecTab(QWidget):
         line = self._current_line()
         if line is None or not confirm(self, f"Видалити рядок «{line.name}» разом з його фото?"):
             return
-        ok, _ = guarded(self, lambda: self.session.services.composition.delete_line(
+        ok, _ = guarded(self, lambda: self.session.services.spec.delete_line(
             self.session.user, line.id))
         if ok:
             self._fill()
@@ -143,7 +145,7 @@ class LinksTab(QWidget):
         self.table.cellDoubleClicked.connect(self._open)
 
     def show_revision(self, revision_id: int) -> None:
-        lines = self.session.services.composition.list_lines(revision_id) if revision_id else []
+        lines = self.session.services.spec.list_lines(revision_id) if revision_id else []
         lines = [line for line in lines if line.url]
         self.table.setRowCount(len(lines))
         for row, line in enumerate(lines):

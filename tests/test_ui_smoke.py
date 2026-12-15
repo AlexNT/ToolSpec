@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from toolspec.models import KIND_MODULE, KIND_TOOL  # noqa: E402
 from toolspec.ui.common import Session  # noqa: E402
-from toolspec.ui.login_dialog import FirstAdminDialog, LoginDialog  # noqa: E402
+from toolspec.ui.login_dialog import GoogleSignInDialog  # noqa: E402
 from toolspec.ui.main_window import MainWindow  # noqa: E402
 from toolspec.ui.users_dialog import UsersDialog  # noqa: E402
 
@@ -24,27 +24,24 @@ def qapp():
 
 
 def _fill(services, user, photo_file):
-    module = services.catalog.create_item(user, "М-1", "Плата керування", revision_name="А")
-    tool = services.catalog.create_item(user, "ОС-1", "Стенд перевірки", revision_name="А")
-    m_rev = services.catalog.list_revisions(module.id)[0]
-    t_rev = services.catalog.list_revisions(tool.id)[0]
-    line = services.composition.add_line(user, m_rev.id, name="Резистор", quantity=10,
-                                         unit_price_cents=150, url="https://example.com/r")
+    module = services.catalog.create_item(user, "М-1", "Плата керування")
+    tool = services.catalog.create_item(user, "ОС-1", "Стенд перевірки")
+    m_rev = services.catalog.current_revision(module.id)
+    line = services.spec.add_line(user, m_rev.id, name="Резистор", quantity=10,
+                                  unit_price_cents=150, url="https://example.com/r")
     services.media.add_photo(user, m_rev.id, photo_file, "Плата", line)
-    services.composition.add_component(user, t_rev.id, m_rev.id, 2)
-    return tool, m_rev
+    return tool, module
 
 
 def test_main_window_for_designer(qapp, services, designer, photo_file):
-    tool, m_rev = _fill(services, designer, photo_file)
+    tool, module = _fill(services, designer, photo_file)
     window = MainWindow(Session(services, designer))
     window.items.reload(tool.id)
     assert window.items.list.topLevelItemCount() == 2
-    # Дерево: корінь ОС-1 і під ним модуль М-1.
-    root = window.structure.tree.topLevelItem(0)
-    assert root.text(0).startswith("ОС-1")
-    assert root.child(0).text(0).startswith("М-1")
-    window.card.show_revision(m_rev.id)
+    assert not hasattr(window, "structure")  # панелі складу більше немає
+    window.items.reload(module.id)
+    assert window.card.item_id == module.id
+    assert window.card.overview.labels["price"].text() == "15,00 грн"
     assert window.card.spec.table.rowCount() == 1
     assert window.card.links.table.rowCount() == 1
     assert window.card.photos.list.count() == 1
@@ -53,18 +50,26 @@ def test_main_window_for_designer(qapp, services, designer, photo_file):
 
 
 def test_viewer_sees_no_edit_buttons(qapp, services, designer, viewer, photo_file):
-    _fill(services, designer, photo_file)
+    tool, _module = _fill(services, designer, photo_file)
     window = MainWindow(Session(services, viewer))
     assert not window.card.spec.add_btn.isVisibleTo(window)
-    assert not window.new_rev_action.isVisible()
+    assert not window.new_item_action.isVisible()
+    # Відгуки доступні й ролі «Перегляд».
+    window.items.reload(tool.id)
+    assert window.card.comments.add_btn.isEnabled()
     window.close()
 
 
 def test_dialogs_build(qapp, services, admin):
-    assert FirstAdminDialog(services.auth) is not None
-    assert LoginDialog(services.auth) is not None
+    from toolspec.services.auth_service import AuthError
+
+    with pytest.raises(AuthError):  # невідома пошта: створюється запит на доступ
+        services.auth.login_google("new@taf-ua.com", "Новий")
     dialog = UsersDialog(Session(services, admin))
-    assert dialog.table.rowCount() == 1
+    assert dialog.table.rowCount() == 2
+    # Запит угорі, зі станом «очікує схвалення».
+    assert dialog.table.item(0, 0).text() == "new@taf-ua.com"
+    assert dialog.table.item(0, 3).text() == "очікує схвалення"
 
 
 def test_main_window_opens_maximized(qapp, services, admin):
@@ -87,12 +92,6 @@ def test_icon_file_has_all_sizes(qapp):
     _reserved, kind, count = struct.unpack("<HHH", data[:6])
     assert kind == 1 and count == 7  # 16, 24, 32, 48, 64, 128, 256 px
     assert not app_icon().isNull()
-
-
-def test_login_dialog_prefills_last_login(qapp, services, admin):
-    dialog = LoginDialog(services.auth, last_login="admin")
-    assert dialog.login_edit.text() == "admin"
-    assert dialog.password_edit.text() == ""
 
 
 def test_single_new_item_button(qapp, services, designer):
@@ -126,8 +125,8 @@ def test_theme_toggle_changes_palette_and_reports(qapp, services, designer):
 def test_paste_photo_from_clipboard(qapp, services, designer):
     from PySide6.QtGui import QColor, QImage
 
-    module = services.catalog.create_item(designer, "М-9", "Модуль", revision_name="А")
-    rev = services.catalog.list_revisions(module.id)[0]
+    module = services.catalog.create_item(designer, "М-9", "Модуль")
+    rev = services.catalog.current_revision(module.id)
     window = MainWindow(Session(services, designer))
     tab = window.card.photos
     tab.show_revision(rev.id, True)
@@ -141,7 +140,7 @@ def test_paste_photo_from_clipboard(qapp, services, designer):
 
 
 def test_author_column_and_lock_button(qapp, services, admin, designer):
-    services.catalog.create_item(designer, "ОС-7", "Стенд", revision_name="А")
+    services.catalog.create_item(designer, "ОС-7", "Стенд")
     window = MainWindow(Session(services, admin))
     row = window.items.list.topLevelItem(0)
     assert row.text(3) == "kostya" and row.text(4) == "відкрито"
@@ -160,8 +159,8 @@ def test_author_column_and_lock_button(qapp, services, admin, designer):
 def test_folders_panel_filters_items(qapp, services, designer):
     folder = services.folders.create(designer, "Стенди")
     sub = services.folders.create(designer, "Електроніка", folder)
-    services.catalog.create_item(designer, "ОС-1", "У підкаталозі", folder_id=sub, revision_name="А")
-    services.catalog.create_item(designer, "ОС-2", "Поза каталогами", revision_name="А")
+    services.catalog.create_item(designer, "ОС-1", "У підкаталозі", folder_id=sub)
+    services.catalog.create_item(designer, "ОС-2", "Поза каталогами")
     window = MainWindow(Session(services, designer))
     tree = window.folders.tree
     root = tree.topLevelItem(0)
@@ -190,12 +189,108 @@ def test_light_theme_is_light_and_dark_is_dark(qapp):
     assert qapp.palette().color(QPalette.ColorRole.Text).lightness() < 60
 
 
-def test_new_item_dialog_has_revision_name(qapp):
+def test_new_item_dialog_has_no_revision(qapp):
     from toolspec.ui.dialogs import ItemDialog
 
     dialog = ItemDialog(folder_text="Стенди")
     dialog.code_edit.setText("ОС-5")
     dialog.name_edit.setText("Стенд")
-    dialog.revision_edit.setText("Дослідний")
-    assert dialog.values()["revision_name"] == "Дослідний"
-    assert ItemDialog(item=None).revision_edit is not None
+    assert dialog.values() == {"code": "ОС-5", "name": "Стенд", "description": ""}
+
+
+def test_db_settings_dialog(qapp, tmp_path):
+    """Новому користувачу досить папки з файлом підключення; власний рядок прихований."""
+    from PySide6.QtWidgets import QLineEdit
+
+    from toolspec.services.shared_connection import write_shared_connection
+    from toolspec.ui.db_settings_dialog import DbSettingsDialog
+
+    pg = "postgresql://u:Secret123@ep-x.neon.tech/neondb?sslmode=require"
+    write_shared_connection(tmp_path, pg, "довга фраза доступу")
+    dialog = DbSettingsDialog("", files_root=tmp_path, passphrase="довга фраза доступу")
+    assert dialog.url_edit.echoMode() == QLineEdit.EchoMode.Password
+    assert dialog._effective_url(ask_passphrase=False) == pg
+    # Без збереженої фрази зберегти можна, фразу попросить старт програми.
+    assert DbSettingsDialog("", files_root=tmp_path)._effective_url(ask_passphrase=False) == ""
+    dialog._save()
+    assert dialog.result() == dialog.DialogCode.Accepted
+    assert dialog.database_url == "" and dialog.files_root == tmp_path  # пароль не скопійовано
+
+    admin = DbSettingsDialog(pg.replace("u:", "owner:"), "немає мережі", files_root=tmp_path)
+    admin._save()
+    assert admin.database_url.startswith("postgresql://owner:")
+
+
+def test_google_sign_in_dialog(qapp, tmp_path):
+    from toolspec.services.google_auth import GoogleAuth, OrgSettings
+
+    org = OrgSettings("cid", "s", "https://a", "https://t", "taf-ua.com", "F")
+    dialog = GoogleSignInDialog(GoogleAuth(org, tmp_path))
+    assert "@taf-ua.com" in dialog.label.text()
+    assert not dialog.wants_db_settings
+    dialog._open_db_settings()
+    assert dialog.wants_db_settings
+
+
+def test_passphrase_dialogs_build(qapp, tmp_path, monkeypatch):
+    from toolspec.ui import passphrase_dialog
+    from toolspec.ui.passphrase_dialog import ClientAccessDialog, PassphraseDialog
+
+    # Модальне попередження без дисплея чекало б натискання вічно.
+    warnings = []
+    monkeypatch.setattr(passphrase_dialog.QMessageBox, "warning",
+                        lambda *args: warnings.append(args[2]))
+
+    dialog = PassphraseDialog("Введіть фразу")
+    dialog.edit.setText("фраза")
+    dialog._accept()
+    assert dialog.passphrase == "фраза"
+    access = ClientAccessDialog("postgresql://o:p@h/db", tmp_path)
+    access.phrase.setText("раз-два-три-чотири")
+    access.repeat.setText("інша")
+    access._apply()  # фрази не збігаються: лише попередження, нічого не змінено
+    assert warnings == ["Фрази не збігаються"]
+    assert access.result() != access.DialogCode.Accepted
+
+
+def test_feedback_tab_rates_and_comments(qapp, services, designer, viewer, photo_file):
+    tool, _module = _fill(services, designer, photo_file)
+    window = MainWindow(Session(services, viewer))
+    window.items.reload(tool.id)
+    tab = window.card.comments
+    tab.stars.buttons[3].click()  # четверта зірка
+    assert services.feedback.my_rating(viewer, tool.id) == 4
+    assert tab.stars.value() == 4
+    row = next(window.items.list.topLevelItem(i) for i in range(window.items.list.topLevelItemCount())
+               if window.items.list.topLevelItem(i).text(0) == "ОС-1")
+    assert row.text(5) == "4,0 ★ (1)"
+    tab.new_edit.setPlainText("Зручний стенд")
+    tab.add_btn.click()
+    assert tab.list.count() == 1 and "Зручний стенд" in tab.list.item(0).text()
+    assert tab.edit_btn.isEnabled() and tab.delete_btn.isEnabled()
+    window.close()
+
+
+def test_feedback_tab_on_locked_item(qapp, services, admin, designer, viewer, photo_file):
+    tool, _module = _fill(services, designer, photo_file)
+    services.feedback.add_comment(viewer, tool.id, "Мій коментар")
+    services.feedback.set_rating(viewer, tool.id, 3)
+    services.catalog.set_edit_locked(admin, tool.id, True)
+    window = MainWindow(Session(services, viewer))
+    window.items.reload(tool.id)
+    tab = window.card.comments
+    tab.list.setCurrentRow(0)
+    assert not tab.edit_btn.isEnabled() and not tab.delete_btn.isEnabled()
+    assert not tab.stars.isEnabled() and not tab.clear_rating_btn.isEnabled()
+    assert tab.add_btn.isEnabled()  # новий коментар додати можна
+    window.close()
+
+
+def test_spec_line_dialog_accounting_checkbox(qapp):
+    from toolspec.ui.dialogs import SpecLineDialog
+
+    dialog = SpecLineDialog()
+    dialog.name_edit.setText("Датчик")
+    assert dialog.values()["to_accounting"] is True  # новий рядок: галочка стоїть
+    dialog.accounting_check.setChecked(False)
+    assert dialog.values()["to_accounting"] is False

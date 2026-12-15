@@ -1,9 +1,20 @@
-"""Спільні фікстури тестів: чиста база в тимчасовій папці і три користувачі."""
+"""Спільні фікстури тестів: чиста база в тимчасовій папці і три користувачі.
+
+PostgreSQL. Якщо задано змінну середовища TOOLSPEC_TEST_PG_URL (рядок
+підключення до окремої тестової бази, наприклад toolspec_test на Neon),
+кожен тест з фікстурою services проходить двічі: на SQLite і на PostgreSQL.
+Для PostgreSQL тест отримує власну схему з випадковою назвою, яка
+видаляється після тесту, тож тести не бачать даних один одного і робочої
+бази. Без змінної PostgreSQL-варіанти просто не створюються (build.ps1
+так і запускає тести). Рядок у змінній не друкується і в репозиторії не лежить.
+"""
 
 from __future__ import annotations
 
 import os
 import sys
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -17,11 +28,41 @@ from toolspec.models import ROLE_DESIGNER, ROLE_VIEWER  # noqa: E402
 from toolspec.services import build_services  # noqa: E402
 
 
-@pytest.fixture
-def services(tmp_path):
-    svc = build_services(f"sqlite:///{(tmp_path / 'test.db').as_posix()}", tmp_path / "files")
-    yield svc
-    svc.close()
+PG_URL = os.environ.get("TOOLSPEC_TEST_PG_URL", "")
+BACKENDS = ["sqlite"] + (["postgres"] if PG_URL else [])
+needs_pg = pytest.mark.skipif(not PG_URL, reason="TOOLSPEC_TEST_PG_URL не задано")
+
+
+@contextmanager
+def pg_schema():
+    """Тимчасова схема в тестовій базі PostgreSQL; після блоку видаляється з усім вмістом."""
+    import psycopg
+
+    name = "t_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(PG_URL, autocommit=True, connect_timeout=20) as conn:
+        conn.execute(f'CREATE SCHEMA "{name}"')
+    try:
+        yield name
+    finally:
+        with psycopg.connect(PG_URL, autocommit=True, connect_timeout=20) as conn:
+            conn.execute(f'DROP SCHEMA "{name}" CASCADE')
+
+
+@pytest.fixture(params=BACKENDS)
+def services(request, tmp_path):
+    # Спільна папка для фото і відео (у роботі це папка на Google Диску).
+    store = tmp_path / "store"
+    store.mkdir()
+    if request.param == "sqlite":
+        svc = build_services(f"sqlite:///{(tmp_path / 'test.db').as_posix()}", tmp_path / "files",
+                             files_root=store)
+        yield svc
+        svc.close()
+        return
+    with pg_schema() as schema:
+        svc = build_services(PG_URL, tmp_path / "files", search_path=schema, files_root=store)
+        yield svc
+        svc.close()
 
 
 @pytest.fixture

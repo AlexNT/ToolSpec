@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from ..models import ROLE_ADMIN, ROLE_DESIGNER, Item, User
+from ..models import ROLE_ADMIN, ROLE_DESIGNER, Comment, Item, User
 
 
 class AccessDenied(PermissionError):
@@ -54,3 +54,35 @@ def require_edit(user: User) -> None:
 def require_admin(user: User) -> None:
     if not can_manage_users(user):
         raise AccessDenied("Керувати користувачами може лише адміністратор")
+
+
+# ---- коментарі й оцінки ----
+# Писати коментарі й ставити оцінки може кожен схвалений користувач, і роль
+# «Перегляд» теж: відгук про оснастку частіше дають ті, хто нею працює, а не
+# ті, хто її проєктує. Новий коментар і першу оцінку можна дати й закритому
+# виробу. А от змінити чи видалити свій коментар і змінити чи прибрати свою
+# оцінку на закритому виробі (edit_locked) автор не може, лише адміністратор
+# (рішення Oleksii 15.12.2026): після закриття відгуки фіксуються разом з виробом.
+
+
+def can_edit_comment(user: User, comment: Comment, item: Item) -> bool:
+    """Змінювати текст може лише автор: чужі слова не переписуємо навіть адміністратором.
+
+    На закритому виробі свій коментар змінює лише адміністратор.
+    """
+    own = comment.user_id is not None and comment.user_id == user.id
+    return own and (user.role == ROLE_ADMIN or not item.edit_locked)
+
+
+def can_delete_comment(user: User, comment: Comment, item: Item) -> bool:
+    """Видалити може автор, поки виріб відкритий, а адміністратор будь-який і завжди."""
+    return user.role == ROLE_ADMIN or can_edit_comment(user, comment, item)
+
+
+def can_change_rating(user: User, item: Item, has_rating: bool) -> bool:
+    """Чи можна поставити або змінити оцінку.
+
+    Першу оцінку можна дати завжди; змінити чи прибрати наявну на закритому
+    виробі може лише адміністратор.
+    """
+    return not has_rating or user.role == ROLE_ADMIN or not item.edit_locked

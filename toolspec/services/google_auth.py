@@ -1,0 +1,286 @@
+"""Вхід через Google-акаунт організації і читання файлу з Google Диска.
+
+Навіщо: людина входить своєю робочою поштою (@taf-ua.com), пошта стає її
+ідентифікатором у базі (AuthService.login_google), а файл підключення до
+бази програма бере з Диска за правами цієї людини, без синхронізованої
+папки. Доступ до файлу дає адміністратор на Диску.
+
+Як працює (OAuth 2.0 для настільних програм, developers.google.com/identity/protocols/oauth2/native-app):
+1. Програма відкриває браузер на сторінці входу Google з PKCE (одноразовий
+   секрет verifier, у запиті лише його SHA-256) і state проти підміни.
+2. Google повертає браузер на http://127.0.0.1:<порт> цього комп'ютера,
+   де програма коротко слухає порт і забирає code.
+3. code міняється на токени. Токен оновлення (refresh token) зберігається
+   в DPAPI (secret_store.py), тож наступного разу браузер не потрібен.
+4. Пошта і ім'я беруться з userinfo. Пошта має бути підтверджена Google
+   і належати домену організації.
+
+Права (scopes): openid, email, profile і drive.readonly (лише читання тих
+файлів, до яких людина й так має доступ). Застосунок у Google Cloud типу
+Internal: увійти можуть лише акаунти Workspace taf-ua.com.
+
+Налаштування організації лежать у resources/google_client.json (клієнт
+OAuth, завантажений з Google Cloud) і resources/organization.json (домен і
+id файлу підключення на Диску). Обидва файли не в git, лише в exe.
+
+Мережа йде через HttpTransport, щоб тести могли підставити свою.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.server
+import json
+import secrets
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from . import secret_store
+
+SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    "https://www.googleapis.com/auth/drive.readonly",
+]
+USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+DRIVE_FILE_URL = "https://www.googleapis.com/drive/v3/files/{file_id}"
+TOKEN_FILE = "google_token.dpapi"
+# Скільки чекати, поки людина пройде вхід у браузері, секунд.
+LOGIN_TIMEOUT = 300
+
+
+class GoogleAuthError(Exception):
+    """Вхід через Google не вдався; текст для людини."""
+
+
+@dataclass(frozen=True)
+class OrgSettings:
+    """Налаштування організації: клієнт OAuth, дозволений домен, файл підключення."""
+
+    client_id: str
+    client_secret: str
+    auth_uri: str
+    token_uri: str
+    domain: str
+    connection_file_id: str
+
+
+def load_org_settings(resources: Path) -> OrgSettings | None:
+    """None, якщо файлів немає (збірка без входу через Google).
+
+    Помилки: GoogleAuthError, якщо файли є, але неповні.
+    """
+    client_path = resources / "google_client.json"
+    org_path = resources / "organization.json"
+    if not client_path.is_file() or not org_path.is_file():
+        return None
+    try:
+        client = json.loads(client_path.read_text(encoding="utf-8"))["installed"]
+        org = json.loads(org_path.read_text(encoding="utf-8"))
+        return OrgSettings(
+            client_id=client["client_id"],
+            client_secret=client.get("client_secret", ""),
+            auth_uri=client.get("auth_uri", "https://accounts.google.com/o/oauth2/auth"),
+            token_uri=client.get("token_uri", "https://oauth2.googleapis.com/token"),
+            domain=org["domain"].lower(),
+            connection_file_id=org["connection_file_id"],
+        )
+    except (ValueError, KeyError, TypeError) as exc:
+        raise GoogleAuthError(f"Файли входу Google у {resources} неповні: {exc}") from exc
+
+
+class HttpTransport:
+    """POST форми і GET з токеном. Повертає (код, тіло)."""
+
+    def post_form(self, url: str, fields: dict) -> tuple[int, bytes]:
+        data = urllib.parse.urlencode(fields).encode()
+        return self._send(urllib.request.Request(url, data=data, method="POST"))
+
+    def get(self, url: str, access_token: str) -> tuple[int, bytes]:
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {access_token}"})
+        return self._send(request)
+
+    @staticmethod
+    def _send(request) -> tuple[int, bytes]:
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+        except OSError as exc:
+            raise GoogleAuthError(f"Немає зв'язку з Google: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class GoogleIdentity:
+    email: str
+    full_name: str
+    access_token: str
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+    return verifier, challenge.rstrip(b"=").decode()
+
+
+def wait_for_code(open_url: Callable[[str], object], auth_url_for: Callable[[str], str],
+                  state: str, timeout: float = LOGIN_TIMEOUT) -> tuple[str, str]:
+    """Слухає 127.0.0.1 на вільному порту, відкриває браузер і чекає code.
+
+    auth_url_for(redirect_uri) будує адресу входу. Повертає (code, redirect_uri).
+    """
+    result: dict = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 (ім'я задає http.server)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if query.get("state", [""])[0] != state:
+                self.send_response(400)
+                self.end_headers()
+                return
+            result["code"] = query.get("code", [""])[0]
+            result["error"] = query.get("error", [""])[0]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("Вхід завершено, вкладку можна закрити і повернутись у ToolSpec."
+                             .encode("utf-8"))
+
+        def log_message(self, *_args):  # без виводу в консоль
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    server.timeout = 1
+    redirect_uri = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        open_url(auth_url_for(redirect_uri))
+        waited = 0.0
+        while "code" not in result and waited < timeout:
+            server.handle_request()
+            waited += 1
+    finally:
+        server.server_close()
+    if result.get("error"):
+        raise GoogleAuthError(f"Google відхилив вхід: {result['error']}")
+    if not result.get("code"):
+        raise GoogleAuthError("Вхід через Google не завершено за відведений час")
+    return result["code"], redirect_uri
+
+
+class GoogleAuth:
+    """Вхід, оновлення токена і завантаження файлу з Диска.
+
+    data_dir: де лежить токен оновлення (DPAPI). transport, open_url і
+    wait: підміняються в тестах.
+    """
+
+    def __init__(self, org: OrgSettings, data_dir: Path, transport: HttpTransport | None = None,
+                 open_url: Callable[[str], object] = webbrowser.open,
+                 wait: Callable = wait_for_code):
+        self.org = org
+        self.data_dir = Path(data_dir)
+        self.http = transport or HttpTransport()
+        self.open_url = open_url
+        self.wait = wait
+
+    # ---- токени ----
+
+    def _token_request(self, fields: dict) -> dict:
+        fields = {"client_id": self.org.client_id, "client_secret": self.org.client_secret, **fields}
+        status, body = self.http.post_form(self.org.token_uri, fields)
+        try:
+            data = json.loads(body or b"{}")
+        except ValueError:
+            data = {}
+        if status != 200 or "access_token" not in data:
+            raise GoogleAuthError(f"Google не видав токен: {data.get('error', status)}")
+        return data
+
+    def _interactive(self) -> dict:
+        verifier, challenge = _pkce()
+        state = secrets.token_urlsafe(16)
+
+        def auth_url(redirect_uri: str) -> str:
+            query = {
+                "client_id": self.org.client_id, "redirect_uri": redirect_uri,
+                "response_type": "code", "scope": " ".join(SCOPES), "state": state,
+                "code_challenge": challenge, "code_challenge_method": "S256",
+                # offline і consent: щоб Google видав токен оновлення.
+                "access_type": "offline", "prompt": "consent",
+                # hd підказує Google показати лише акаунти організації.
+                "hd": self.org.domain,
+            }
+            return self.org.auth_uri + "?" + urllib.parse.urlencode(query)
+
+        code, redirect_uri = self.wait(self.open_url, auth_url, state)
+        return self._token_request({
+            "code": code, "code_verifier": verifier, "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+        })
+
+    def _access_token(self, interactive: bool) -> str | None:
+        refresh = secret_store.load_secret(self.data_dir, TOKEN_FILE)
+        if refresh:
+            try:
+                return self._token_request({"refresh_token": refresh,
+                                            "grant_type": "refresh_token"})["access_token"]
+            except GoogleAuthError:
+                # Токен відкликано чи прострочено: забуваємо і входимо заново.
+                secret_store.forget_secret(self.data_dir, TOKEN_FILE)
+        if not interactive:
+            return None
+        tokens = self._interactive()
+        if tokens.get("refresh_token"):
+            secret_store.save_secret(self.data_dir, TOKEN_FILE, tokens["refresh_token"])
+        return tokens["access_token"]
+
+    # ---- публічне ----
+
+    def sign_in(self, interactive: bool = True) -> GoogleIdentity | None:
+        """Хто увійшов. None, якщо interactive=False і збереженого входу немає.
+
+        Помилки: GoogleAuthError (немає зв'язку, чужий домен, непідтверджена пошта).
+        """
+        token = self._access_token(interactive)
+        if token is None:
+            return None
+        status, body = self.http.get(USERINFO_URL, token)
+        if status != 200:
+            raise GoogleAuthError(f"Google не віддав дані акаунта (код {status})")
+        info = json.loads(body)
+        email = str(info.get("email", "")).lower()
+        if not info.get("email_verified"):
+            raise GoogleAuthError(f"Пошта {email} не підтверджена в Google")
+        if not email.endswith("@" + self.org.domain):
+            secret_store.forget_secret(self.data_dir, TOKEN_FILE)
+            raise GoogleAuthError(
+                f"Увійдіть робочим акаунтом @{self.org.domain}, а не {email}"
+            )
+        return GoogleIdentity(email=email, full_name=str(info.get("name", "")), access_token=token)
+
+    def sign_out(self) -> None:
+        """Забуває збережений вхід на цьому комп'ютері."""
+        secret_store.forget_secret(self.data_dir, TOKEN_FILE)
+
+    def download(self, identity: GoogleIdentity, file_id: str) -> bytes:
+        """Вміст файлу з Диска за правами людини. GoogleAuthError, якщо доступу немає."""
+        url = DRIVE_FILE_URL.format(file_id=urllib.parse.quote(file_id))
+        url += "?alt=media&supportsAllDrives=true"
+        status, body = self.http.get(url, identity.access_token)
+        if status in (403, 404):
+            raise GoogleAuthError(
+                "Немає доступу до файлу налаштувань ToolSpec на Google Диску. Попросіть"
+                " адміністратора відкрити вам доступ і спробуйте ще раз."
+            )
+        if status != 200:
+            raise GoogleAuthError(f"Google Диск не віддав файл налаштувань (код {status})")
+        return body

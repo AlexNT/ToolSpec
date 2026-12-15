@@ -1,23 +1,27 @@
 """Конфігурація програми.
 
-Налаштування лежать у JSON-файлі toolspec.json поруч із main.py. Якщо файлу
-немає, береться конфігурація за замовчуванням і файл створюється, щоб його
-було видно і зручно правити руками.
+Налаштування лежать у JSON-файлі toolspec.json у папці даних (%APPDATA%\\ToolSpec,
+див. paths.py). Якщо файлу немає, він створюється з порожнім підключенням,
+і програма при старті просить його вказати.
 
 Ключі:
-- database_url: рядок підключення. Підтримуються
-  sqlite:///відносний/шлях.db, sqlite:///C:/абсолютний/шлях.db,
-  sqlite:///:memory: (для тестів) і postgresql://user:pass@host:5432/db
-  (для майбутнього переносу в Cloud SQL).
-- files_dir: папка, де версія 1 тримала фото файлами. Тепер фото і відео
-  лежать у базі, а папка потрібна лише щоб при запуску перенести звідти
-  старі фото (services/legacy_files.py).
+- database_url: рядок підключення до спільної бази PostgreSQL (Neon),
+  postgresql://user:pass@host/db?sslmode=require. Містить пароль і живе
+  лише тут, у папці даних користувача; у код, README і git не потрапляє.
+  Задається у вікні «База даних» (ui/db_settings_dialog.py). Програма
+  працює лише з PostgreSQL (рішення Oleksii, 15.12.2026). sqlite:///...
+  шар бази ще розуміє, але тільки для тестів.
+- files_root: спільна папка для фото і відео, яку синхронізує Google Диск
+  (services/file_store.py). Абсолютний шлях на цьому комп'ютері: на іншому
+  Диск може стояти за іншим шляхом, тому в базі лише шляхи відносно неї.
+  Порожньо: папку не задано, додавати фото і відео не можна.
+- files_dir: папка, де версія 1 тримала фото файлами. Потрібна лише щоб
+  при запуску перенести звідти старі фото (services/legacy_files.py).
 - last_login: логін останнього успішного входу, програма пише його сама.
 - theme: кольорова схема, light або dark, програма пише її при перемиканні.
 
 Відносні шляхи рахуються від папки, де лежить файл конфігурації, а не від
-поточної папки процесу: інакше запуск з іншого каталогу створив би нову
-порожню базу.
+поточної папки процесу.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from pathlib import Path
 CONFIG_FILE_NAME = "toolspec.json"
 
 DEFAULTS = {
-    "database_url": "sqlite:///data/toolspec.db",
+    "database_url": "",
     "files_dir": "data/files",
 }
 
@@ -40,12 +44,13 @@ class AppConfig:
 
     database_url: str
     files_dir: Path
+    files_root: Path | None = None
     last_login: str = ""
     theme: str = "light"  # light або dark, див. toolspec/ui/theme.py
 
 
 def resolve_sqlite_url(url: str, base_dir: Path) -> str:
-    """Робить шлях у sqlite-URL абсолютним відносно base_dir.
+    """Робить шлях у sqlite-URL абсолютним відносно base_dir (лише тести і старі файли).
 
     Інші URL (postgresql://, sqlite:///:memory:) повертаються без змін.
     """
@@ -80,8 +85,11 @@ def load_config(base_dir: Path) -> AppConfig:
     if not files_dir.is_absolute():
         files_dir = (base_dir / files_dir).resolve()
 
+    database_url = resolve_sqlite_url(str(data["database_url"]).strip(), base_dir)
+    files_root = str(data.get("files_root", "")).strip()
     return AppConfig(
-        database_url=resolve_sqlite_url(data["database_url"], base_dir),
+        files_root=Path(files_root) if files_root else None,
+        database_url=database_url,
         files_dir=files_dir,
         last_login=str(data.get("last_login", "")),
         theme=str(data.get("theme", "light")),
@@ -105,6 +113,15 @@ def save_setting(base_dir: Path, key: str, value: str) -> None:
 def save_last_login(base_dir: Path, login: str) -> None:
     """Логін останнього успішного входу. Пароль сюди не пишеться ніколи."""
     save_setting(base_dir, "last_login", login)
+
+
+def save_database_url(base_dir: Path, url: str) -> None:
+    """Новий рядок підключення. Діє з наступного відкриття бази."""
+    save_setting(base_dir, "database_url", url)
+
+
+def save_files_root(base_dir: Path, folder: Path | None) -> None:
+    save_setting(base_dir, "files_root", str(folder) if folder else "")
 
 
 def save_theme(base_dir: Path, theme: str) -> None:

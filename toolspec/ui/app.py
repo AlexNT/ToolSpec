@@ -1,18 +1,37 @@
-"""Запуск інтерфейсу: конфігурація, база, вхід, головне вікно."""
+"""Запуск інтерфейсу: вхід через Google, підключення до бази, головне вікно.
+
+Порядок при старті (run):
+1. Вхід через Google (services/google_auth.py). Збережений токен дає вхід
+   без браузера; інакше вікно GoogleSignInDialog.
+2. Рядок підключення: власний з toolspec.json (адміністратор з правами
+   власника бази) або файл налаштувань з Google Диска за правами людини,
+   зашифрований фразою (services/shared_connection.py). Фраза питається
+   один раз і зберігається в DPAPI.
+3. База і користувач за поштою Google (AuthService.login_google). Невідома
+   пошта стає запитом на доступ, який схвалює адміністратор.
+Будь-яка проблема з базою показує вікно «База даних» з поясненням.
+"""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-from ..config import load_config, save_last_login, save_theme
+from ..config import load_config, save_database_url, save_files_root, save_theme
 from ..services import build_services
+from ..services.auth_service import AuthError
+from ..services.db_setup import DatabaseError, is_postgres_url
+from ..services.google_auth import GoogleAuth, GoogleAuthError, load_org_settings
+from ..services.secret_store import forget_passphrase, load_passphrase, save_passphrase
+from ..services.shared_connection import PassphraseRequired, parse_shared_text
 from .common import Session
-from .login_dialog import FirstAdminDialog, LoginDialog
+from .db_settings_dialog import DbSettingsDialog
+from .login_dialog import GoogleSignInDialog
 from .main_window import MainWindow
-from .resources import app_icon
+from .passphrase_dialog import PassphraseDialog
+from .resources import app_icon, resources_dir
 from .theme import LIGHT, apply_theme
 
 
@@ -28,33 +47,117 @@ def open_main_window(session: Session, theme: str = LIGHT,
     return window
 
 
+def choose_database(base_dir: Path, error: str = "") -> bool:
+    """Показує вікно вибору бази і зберігає вибір. False, якщо скасовано."""
+    config = load_config(base_dir)
+    dialog = DbSettingsDialog(config.database_url, error, files_root=config.files_root,
+                              passphrase=load_passphrase(base_dir))
+    if not dialog.exec():
+        return False
+    if dialog.database_url != config.database_url:
+        save_database_url(base_dir, dialog.database_url)
+    if dialog.files_root != config.files_root:
+        save_files_root(base_dir, dialog.files_root)
+    return True
+
+
+def ask_passphrase(base_dir: Path, text: str, exc: PassphraseRequired) -> str | None:
+    """Питає фразу до файлу налаштувань, доки вона не підійде, і запам'ятовує її.
+
+    text: вміст файлу. Повертає рядок підключення або None, якщо людина
+    скасувала. Неправильну збережену фразу (адміністратор змінив) прибирає.
+    """
+    if exc.wrong:
+        forget_passphrase(base_dir)
+    message = str(exc)
+    while True:
+        dialog = PassphraseDialog(message)
+        if not dialog.exec():
+            return None
+        try:
+            url = parse_shared_text(text, dialog.passphrase, "налаштувань")
+        except PassphraseRequired as again:
+            message = str(again)
+            continue
+        save_passphrase(base_dir, dialog.passphrase)
+        return url
+
+
 def run(base_dir: Path) -> int:
-    """base_dir: папка даних (toolspec/paths.py), де toolspec.json і база.
+    """base_dir: папка даних (toolspec/paths.py), де toolspec.json і збережені секрети.
 
     Повертає код завершення процесу. 0 також тоді, коли вхід скасовано.
     """
     app = QApplication(sys.argv)
     app.setApplicationName("ToolSpec")
-    # Іконка застосунку діє на всі вікна, включно з діалогом входу.
+    # Іконка застосунку діє на всі вікна, включно з вікном входу.
     app.setWindowIcon(app_icon())
     config = load_config(base_dir)
     # Тема до вікна входу, щоб воно вже було в обраній схемі.
     theme = apply_theme(app, config.theme)
-    # files_dir потрібен лише щоб перенести в базу фото, збережені версією 1.
-    services = build_services(config.database_url, config.files_dir)
     try:
-        if services.auth.has_users():
-            dialog = LoginDialog(services.auth, last_login=config.last_login)
-        else:
-            dialog = FirstAdminDialog(services.auth)
-        if not dialog.exec() or dialog.user is None:
-            return 0
-        # Лише логін, пароль ніде не зберігається.
-        save_last_login(base_dir, dialog.user.login)
-        window = open_main_window(  # noqa: F841 (тримає вікно живим)
-            Session(services, dialog.user), theme,
-            lambda name: save_theme(base_dir, name),
-        )
-        return app.exec()
-    finally:
-        services.close()
+        org = load_org_settings(resources_dir())
+    except GoogleAuthError as exc:
+        org, org_error = None, str(exc)
+    else:
+        org_error = "У цій збірці немає налаштувань входу Google (resources/google_client.json)."
+    if org is None:
+        QMessageBox.critical(None, "ToolSpec", org_error)
+        return 1
+    google = GoogleAuth(org, base_dir)
+
+    identity = None
+    message = ""
+    # Цикл, бо після зміни налаштувань усе відкривається наново.
+    while True:
+        config = load_config(base_dir)
+        if identity is None:
+            try:
+                identity = google.sign_in(interactive=False)
+            except GoogleAuthError as exc:
+                message = str(exc)
+        if identity is None:
+            dialog = GoogleSignInDialog(google, message)
+            accepted = dialog.exec()
+            if dialog.wants_db_settings:
+                choose_database(base_dir)
+                continue
+            if not accepted or dialog.identity is None:
+                return 0
+            identity = dialog.identity
+
+        try:
+            if is_postgres_url(config.database_url):
+                url = config.database_url
+            else:
+                text = google.download(identity, org.connection_file_id).decode("utf-8")
+                try:
+                    url = parse_shared_text(text, load_passphrase(base_dir), "налаштувань")
+                except PassphraseRequired as exc:
+                    url = ask_passphrase(base_dir, text, exc)
+                    if url is None:
+                        return 0
+            # files_dir потрібен лише щоб перенести в базу фото, збережені версією 1.
+            services = build_services(url, config.files_dir, files_root=config.files_root)
+        except GoogleAuthError as exc:
+            # Найчастіше: адміністратор ще не відкрив доступ до файлу налаштувань.
+            QMessageBox.warning(None, "ToolSpec", str(exc))
+            return 1
+        except (DatabaseError, UnicodeDecodeError) as exc:
+            if not choose_database(base_dir, f"Базу не вдалось відкрити: {exc}"):
+                return 1
+            continue
+
+        try:
+            try:
+                user = services.auth.login_google(identity.email, identity.full_name)
+            except AuthError as exc:
+                QMessageBox.information(None, "ToolSpec", str(exc))
+                return 0
+            window = open_main_window(  # noqa: F841 (тримає вікно живим)
+                Session(services, user), theme,
+                lambda name: save_theme(base_dir, name),
+            )
+            return app.exec()
+        finally:
+            services.close()

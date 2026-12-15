@@ -1,14 +1,22 @@
 """Вхід у програму і керування користувачами.
 
-Перший запуск: користувачів немає, тому інтерфейс просить створити
-адміністратора через create_first_admin. Коли хоч один користувач є,
-цей шлях закритий і нових користувачів додає лише адміністратор.
+З 15.12.2026 усі входять через Google (login_google): ідентифікатор
+людини це її робоча пошта. Перший, хто увійде в порожню базу, стає
+адміністратором. Далі невідома пошта створює запит на доступ, який
+адміністратор схвалює в «Користувачі» і призначає роль.
+
+Методи з паролями (create_first_admin, login, add_user, set_password)
+інтерфейс більше не викликає; вони лишились для тестів і на випадок
+повернення входу паролем. Записи, створені через Google, мають порожній
+хеш, тож паролем у них увійти неможливо.
 """
 
 from __future__ import annotations
 
 from ..db import Repositories
-from ..models import ROLE_ADMIN, ROLE_LABELS, User
+import re
+
+from ..models import ROLE_ADMIN, ROLE_LABELS, ROLE_VIEWER, User
 from .passwords import hash_password, verify_password
 from .permissions import require_admin
 
@@ -29,6 +37,17 @@ def _check_login(login: str) -> str:
     if not login:
         raise AuthError("Логін не може бути порожнім")
     return login
+
+
+_EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+
+
+def _check_email(email: str) -> str:
+    """Пошта в нижньому регістрі; порожня дозволена (вхід лише паролем)."""
+    email = email.strip().lower()
+    if email and not _EMAIL.fullmatch(email):
+        raise AuthError(f"Неправильна пошта: {email}")
+    return email
 
 
 class AuthService:
@@ -59,6 +78,59 @@ class AuthService:
         if not user.is_active:
             raise AuthError("Обліковий запис вимкнений")
         return user
+
+    def login_google(self, email: str, full_name: str) -> User:
+        """Вхід за поштою, яку вже підтвердив Google (services/google_auth.py).
+
+        Невідома пошта: створюється запит (pending, вимкнений, роль «Перегляд»)
+        і кидається AuthError з поясненням, що треба дочекатись адміністратора.
+        Повторний вхід до схвалення дає те саме пояснення, без нового запису.
+        """
+        email = _check_email(email)
+        if not email:
+            raise AuthError("Google не повернув пошту")
+        user = self.repos.users.get_by_email(email)
+        if user is None and not self.has_users():
+            # Порожня база: перший вхід створює адміністратора, інакше
+            # схвалювати запити не було б кому.
+            user_id = self.repos.users.add_pending(email, full_name.strip(), ROLE_ADMIN)
+            self.repos.users.update(user_id, full_name.strip(), ROLE_ADMIN, True)
+            return self.repos.users.get(user_id)
+        if user is None:
+            self.repos.users.add_pending(email, full_name.strip(), ROLE_VIEWER)
+            raise AuthError(
+                f"Запит на доступ для {email} надіслано. Адміністратор має схвалити його"
+                " і призначити роль, після цього увійдіть знову."
+            )
+        if user.pending:
+            raise AuthError(f"Запит на доступ для {email} ще не схвалено адміністратором.")
+        if not user.is_active:
+            raise AuthError("Обліковий запис вимкнений")
+        return user
+
+    def add_user_by_email(self, actor: User, email: str, full_name: str, role: str) -> User:
+        """Адміністратор заздалегідь додає людину за поштою: вона одразу зможе увійти."""
+        require_admin(actor)
+        email = _check_email(email)
+        if not email:
+            raise AuthError("Вкажіть пошту")
+        if role not in ROLE_LABELS:
+            raise AuthError(f"Невідома роль: {role}")
+        if self.repos.users.get_by_email(email) is not None:
+            raise AuthError(f"Пошта {email} уже є в списку")
+        user_id = self.repos.users.add_pending(email, full_name.strip(), role)
+        self.repos.users.update(user_id, full_name.strip(), role, True)
+        return self.repos.users.get(user_id)
+
+    def set_email(self, actor: User, user_id: int, email: str) -> None:
+        """Адміністратор прив'язує пошту Google до наявного користувача."""
+        require_admin(actor)
+        email = _check_email(email)
+        if email:
+            other = self.repos.users.get_by_email(email)
+            if other is not None and other.id != user_id:
+                raise AuthError(f"Пошта {email} уже належить користувачу {other.login}")
+        self.repos.users.set_email(user_id, email)
 
     # ---- керування користувачами (лише адміністратор) ----
 

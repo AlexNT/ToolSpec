@@ -1,50 +1,69 @@
 """Схема бази даних.
 
 Типи і синтаксис обрано так, щоб той самий DDL ішов у SQLite і PostgreSQL.
-Відрізняються лише тип автоінкрементного ключа і тип двійкових даних, їх
-підставляє create_schema через {pk} і {blob}.
+Відрізняються лише тип автоінкрементного ключа, двійкових даних і дробових
+чисел, їх підставляє create_schema через {pk}, {blob} і {real}. REAL у
+PostgreSQL це 4 байти (кількість 1.1 читалась би як 1.100000023841858),
+а в SQLite 8 байт, тому для PostgreSQL береться DOUBLE PRECISION.
 
 Будова даних:
 - folders: каталоги довільної вкладеності (parent_id NULL у кореневих).
 - items: виріб. Колонки kind (tool/module) і discipline лишились від перших
-  версій; інтерфейс їх більше не показує і будь-який виріб може входити в
-  склад іншого. folder_id: каталог виробу, NULL означає «поза каталогами».
-  created_by: автор; конструктор може правити лише свої вироби.
-  edit_locked=1: адміністратор закрив редагування, правити може лише він.
-  Модуль не прив'язаний до однієї оснастки: він входить у склад через
-  revision_components, тому один модуль може стояти в кількох оснастках.
-- item_revisions: ревізії виробу. Склад, специфікація і фото належать
-  ревізії, а не виробу, тому стара ревізія зберігає свій склад назавжди.
-  Ревізія зі статусом 'released' зафіксована: її не можна правити, а ціна
-  збирання (assembly_price_cents) записана на момент фіксації.
-- revision_components: які ревізії модулів входять у ревізію виробу і
-  скільки штук. Посилання саме на ревізію модуля, а не на модуль, бо
-  оснастка ревізії А зібрана з конкретної ревізії модуля.
+  версій, інтерфейс їх не показує. folder_id: каталог виробу, NULL
+  означає «поза каталогами». created_by: автор; конструктор може правити
+  лише свої вироби. edit_locked=1: адміністратор закрив редагування,
+  правити може лише він.
+- item_revisions: з версії 8 ревізій в інтерфейсі немає, але таблиця
+  лишилась контейнером даних виробу. Робоча ревізія виробу це рядок з
+  найбільшим rev_number (RevisionsRepo.current_for_item): у неї пишуться
+  специфікація, фото, відео і примітки. Новий виріб отримує одну
+  таку ревізію. Старі ревізії, створені до версії 8, лежать як були
+  (нічого не видалено), але інтерфейс їх не показує. Колонки status,
+  assembly_price_cents, released_at більше не перевіряються: ціна завжди
+  рахується наживо, а захист від правок дає items.edit_locked.
+- revision_components: склад (які вироби входять в інший і скільки штук).
+  З 15.12.2026 складу в програмі немає, таблиця лишилась з давніми
+  записами; ціна і інтерфейс її не читають, видалення виробу прибирає
+  записи, що на нього посилаються. Міграція v8 перевела посилання на
+  робочі ревізії.
 - spec_lines: рядки специфікації (деталі, покупні комплектуючі) з ціною
   за одиницю на момент збирання і посиланням на постачальника.
-- files: вміст усіх вкладених файлів (фото, відео) у колонці content
-  ({blob}: BLOB у SQLite, BYTEA у PostgreSQL). sha256 дає змогу не зберігати
-  той самий файл двічі: нова ревізія і повторна вставка посилаються на
-  вже наявний рядок. Рядок без посилань видаляє FilesRepo.delete_orphans.
+  to_accounting (v9): 1, якщо рядок переноситься у звіт по специфікації
+  для бази бухгалтерії; 0, якщо ні (наприклад, власна деталь без закупівлі).
+- files: опис вкладених файлів (фото, відео). З v6 сам файл лежить у
+  спільній папці (services/file_store.py), а rel_path тримає шлях відносно
+  її кореня; content тоді порожній (нульової довжини, бо колонка NOT NULL
+  з перших версій). Рядки до v6 мають вміст у content ({blob}: BLOB у
+  SQLite, BYTEA у PostgreSQL) і порожній rel_path. sha256 дає змогу не
+  зберігати той самий файл двічі: нова ревізія і повторна вставка
+  посилаються на вже наявний рядок. Рядок без посилань видаляє
+  FilesRepo.delete_orphans (файл у папці лишається, див. file_store.py).
 - photos: фото виробу (spec_line_id IS NULL) або окремої деталі, file_id
   посилається на files. Колонка file_path лишилась від версії 1, коли фото
   лежали в папці data/files; після міграції вона порожня.
 - videos: відео ревізії, file_id посилається на files.
+- item_comments (v8): коментарі до виробу, автор user_id, час створення і
+  останньої правки. Видаляються разом з виробом.
+- item_ratings (v8): оцінка виробу від 1 до 5 зірок, одна від кожного
+  користувача (первинний ключ item_id, user_id); повторна оцінка
+  перезаписує попередню.
 
 Гроші зберігаються цілими копійками (*_cents): і в SQLite, і в PostgreSQL
 ціле число точне, а REAL дав би похибки округлення в сумах.
 
 Етапи виготовлення (розробка, виготовлення, перевірка, видача, ремонт)
 поки не затверджені. Коли будуть, додається окрема таблиця, наприклад
-revision_stages(revision_id -> item_revisions.id, stage, started_at,
-finished_at, user_id), а поточні таблиці міняти не доведеться.
+item_stages(item_id -> items.id, stage, started_at, finished_at, user_id),
+а поточні таблиці міняти не доведеться.
 """
 
 from __future__ import annotations
 
-from .database import POSTGRES, Database
+import re
 
-SCHEMA_VERSION = 5
+from .database import POSTGRES, Database, DatabaseError
+
+SCHEMA_VERSION = 9
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -63,6 +82,49 @@ _MIGRATIONS = {
     # v5: назва ревізії, яку людина вводить сама. У старих ревізіях порожня,
     # тоді інтерфейс показує номер (Revision.label).
     5: ["ALTER TABLE item_revisions ADD COLUMN name VARCHAR(100) NOT NULL DEFAULT ''"],
+    # v6: файли переїхали з бази в спільну папку (Google Диск), у базі лише
+    # шлях відносно кореня папки. Старі рядки зі вмістом у content лишаються
+    # читабельними, поки їх не перенесуть (rel_path порожній).
+    6: ["ALTER TABLE files ADD COLUMN rel_path VARCHAR(500) NOT NULL DEFAULT ''"],
+    # v7: вхід через Google. email: пошта Google-акаунта (нижній регістр),
+    # порожня в тих, хто входить лише логіном і паролем. pending=1: людина
+    # увійшла через Google вперше і чекає, поки адміністратор схвалить і
+    # дасть роль.
+    7: [
+        "ALTER TABLE users ADD COLUMN email VARCHAR(254) NOT NULL DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN pending INTEGER NOT NULL DEFAULT 0",
+    ],
+    # v8: ревізій в інтерфейсі більше немає, виріб має одну робочу ревізію
+    # (найбільший rev_number). Таблиці item_comments і item_ratings
+    # створюються з _TABLES. Тут лише дані, жоден рядок не видаляється:
+    # 1) склад, що посилався на стару ревізію вкладеного виробу, тепер
+    #    посилається на його робочу ревізію, бо інших ревізій людина вже
+    #    не побачить;
+    # 2) виріб, робоча ревізія якого була зафіксована, отримує замок
+    #    адміністратора (edit_locked=1): раніше його не міг правити ніхто,
+    #    тепер може лише адміністратор, а він може й відкрити.
+    8: [
+        """
+        UPDATE revision_components SET child_revision_id = (
+            SELECT cur.id FROM item_revisions old
+            JOIN item_revisions cur ON cur.item_id = old.item_id
+            WHERE old.id = revision_components.child_revision_id
+              AND cur.rev_number = (SELECT MAX(m.rev_number) FROM item_revisions m
+                                    WHERE m.item_id = old.item_id)
+        )
+        """,
+        """
+        UPDATE items SET edit_locked = 1 WHERE EXISTS (
+            SELECT 1 FROM item_revisions r
+            WHERE r.item_id = items.id AND r.status = 'released'
+              AND r.rev_number = (SELECT MAX(m.rev_number) FROM item_revisions m
+                                  WHERE m.item_id = items.id)
+        )
+        """,
+    ],
+    # v9: прапорець «переносити рядок специфікації у звіт для бухгалтерії».
+    # Наявні рядки отримують 1: усе, що вже записано, за замовчуванням іде у звіт.
+    9: ["ALTER TABLE spec_lines ADD COLUMN to_accounting INTEGER NOT NULL DEFAULT 1"],
 }
 
 _TABLES = [
@@ -79,7 +141,9 @@ _TABLES = [
         password_hash VARCHAR(400) NOT NULL,
         role VARCHAR(16) NOT NULL CHECK (role IN ('admin', 'designer', 'viewer')),
         is_active INTEGER NOT NULL DEFAULT 1,
-        created_at VARCHAR(32) NOT NULL
+        created_at VARCHAR(32) NOT NULL,
+        email VARCHAR(254) NOT NULL DEFAULT '',
+        pending INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -141,11 +205,12 @@ _TABLES = [
         name VARCHAR(300) NOT NULL,
         line_type VARCHAR(16) NOT NULL DEFAULT 'part'
             CHECK (line_type IN ('part', 'purchased', 'material')),
-        quantity REAL NOT NULL DEFAULT 1 CHECK (quantity > 0),
+        quantity {real} NOT NULL DEFAULT 1 CHECK (quantity > 0),
         unit VARCHAR(16) NOT NULL DEFAULT 'шт',
         unit_price_cents INTEGER NOT NULL DEFAULT 0,
         url VARCHAR(1000) NOT NULL DEFAULT '',
-        note TEXT NOT NULL DEFAULT ''
+        note TEXT NOT NULL DEFAULT '',
+        to_accounting INTEGER NOT NULL DEFAULT 1
     )
     """,
     """
@@ -156,7 +221,8 @@ _TABLES = [
         size_bytes INTEGER NOT NULL,
         sha256 VARCHAR(64) NOT NULL,
         content {blob} NOT NULL,
-        created_at VARCHAR(32) NOT NULL
+        created_at VARCHAR(32) NOT NULL,
+        rel_path VARCHAR(500) NOT NULL DEFAULT ''
     )
     """,
     """
@@ -179,6 +245,25 @@ _TABLES = [
         created_at VARCHAR(32) NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS item_comments (
+        id {pk},
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        user_id INTEGER REFERENCES users(id),
+        body TEXT NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        updated_at VARCHAR(32)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS item_ratings (
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+        updated_at VARCHAR(32) NOT NULL,
+        PRIMARY KEY (item_id, user_id)
+    )
+    """,
 ]
 
 # Індекси створюються після міграцій: частина з них стоїть на колонках,
@@ -195,6 +280,10 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_files_sha ON files(sha256)",
     "CREATE INDEX IF NOT EXISTS ix_items_folder ON items(folder_id)",
     "CREATE INDEX IF NOT EXISTS ix_folders_parent ON folders(parent_id)",
+    "CREATE INDEX IF NOT EXISTS ix_comments_item ON item_comments(item_id)",
+    # Одна пошта не може належати двом користувачам. Частковий індекс
+    # (WHERE) однаково працює в SQLite і PostgreSQL і пропускає порожні.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users(email) WHERE email <> ''",
 ]
 
 
@@ -210,17 +299,90 @@ def _blob(dialect: str) -> str:
     return "BYTEA" if dialect == POSTGRES else "BLOB"
 
 
+def _real(dialect: str) -> str:
+    return "DOUBLE PRECISION" if dialect == POSTGRES else "REAL"
+
+
+# Довільне стале число, ключ advisory-блокування PostgreSQL на час створення
+# схеми. Без нього два клієнти, запущені одночасно на порожній базі, обидва
+# побачили б відсутність schema_info і вставили б по рядку версії.
+_SCHEMA_LOCK_KEY = 7_405_311
+
+
+_ADD_COLUMN = re.compile(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", re.IGNORECASE)
+
+
+def _column_already_added(db: Database, sql: str) -> bool:
+    """Чи колонка з ALTER TABLE ... ADD COLUMN уже є.
+
+    Так буває, коли таблиці в старій базі ще не було: _TABLES створює її
+    одразу в останньому вигляді, і повторне додавання колонки впало б.
+    """
+    match = _ADD_COLUMN.search(sql)
+    if not match:
+        return False
+    table, column = match.groups()
+    return column.lower() in {c.lower() for c in db.column_names(table)}
+
+
+def schema_version(db: Database) -> int | None:
+    """Версія схеми в базі або None, якщо база порожня."""
+    if not db.table_exists("schema_info"):
+        return None
+    row = db.query_one("SELECT version FROM schema_info")
+    return int(row["version"]) if row else None
+
+
+# Код помилки PostgreSQL «немає прав» (SQLSTATE 42501).
+_INSUFFICIENT_PRIVILEGE = "42501"
+
+
 def create_schema(db: Database) -> None:
     """Створює таблиці, яких ще немає, і записує версію схеми.
 
-    Безпечно викликати при кожному запуску. Стара база доводиться до
-    SCHEMA_VERSION міграціями з _MIGRATIONS в одній транзакції: якщо одна
-    команда впаде, база лишиться в попередній версії.
+    Безпечно викликати при кожному запуску. Якщо база вже в SCHEMA_VERSION,
+    жодного DDL не виконується: звичайні клієнти під'єднуються обмеженим
+    користувачем бази (toolspec_app), якому CREATE заборонено навіть з
+    IF NOT EXISTS. Тому новий індекс чи таблицю додавати лише разом з
+    підняттям SCHEMA_VERSION, інакше вони не з'являться в наявній базі.
+
+    Стара база доводиться до SCHEMA_VERSION міграціями з _MIGRATIONS в одній
+    транзакції: якщо одна команда впаде, база лишиться в попередній версії.
+    Створювати й оновлювати схему може лише власник бази (адміністратор
+    запускає програму зі своїм підключенням).
+
+    Помилки: DatabaseError, якщо база новіша за програму або в підключення
+    немає прав змінити схему.
     """
-    pk, blob = _pk(db.dialect), _blob(db.dialect)
+    current = schema_version(db)
+    if current == SCHEMA_VERSION:
+        return
+    if current is not None and current > SCHEMA_VERSION:
+        raise DatabaseError(
+            f"База вже оновлена до версії схеми {current}, а ця програма знає лише"
+            f" {SCHEMA_VERSION}. Візьміть новішу версію ToolSpec."
+        )
+    try:
+        _create_or_migrate(db)
+    except Exception as exc:
+        if getattr(exc, "sqlstate", None) == _INSUFFICIENT_PRIVILEGE:
+            raise DatabaseError(
+                f"Базу треба створити або оновити до версії схеми {SCHEMA_VERSION}, а в"
+                " цього підключення немає прав змінювати таблиці. Нехай адміністратор"
+                " один раз запустить нову версію ToolSpec зі своїм підключенням."
+            ) from exc
+        raise
+
+
+def _create_or_migrate(db: Database) -> None:
+    pk, blob, real = _pk(db.dialect), _blob(db.dialect), _real(db.dialect)
     with db.transaction():
+        if db.dialect == POSTGRES:
+            # Блокування до кінця транзакції; SQLite і так пускає лише
+            # одного писача, там це не потрібно.
+            db.query_one("SELECT pg_advisory_xact_lock(?) AS locked", (_SCHEMA_LOCK_KEY,))
         for ddl in _TABLES:
-            db.execute(ddl.replace("{pk}", pk).replace("{blob}", blob))
+            db.execute(ddl.replace("{pk}", pk).replace("{blob}", blob).replace("{real}", real))
         row = db.query_one("SELECT version FROM schema_info")
         if row is None:
             # Нова база: таблиці щойно створені вже в останній версії.
@@ -229,7 +391,8 @@ def create_schema(db: Database) -> None:
             version = int(row["version"])
             for target in range(version + 1, SCHEMA_VERSION + 1):
                 for sql in _MIGRATIONS.get(target, []):
-                    db.execute(sql)
+                    if not _column_already_added(db, sql):
+                        db.execute(sql)
                 db.execute("UPDATE schema_info SET version = ?", (target,))
         for ddl in _INDEXES:
             db.execute(ddl)

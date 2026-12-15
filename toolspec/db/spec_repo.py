@@ -7,12 +7,15 @@ from .database import Database
 
 _SPEC_COLUMNS = (
     "position", "designation", "name", "line_type", "quantity", "unit",
-    "unit_price_cents", "url", "note",
+    "unit_price_cents", "url", "note", "to_accounting",
 )
 
 
 def _to_line(row: dict) -> SpecLine:
-    return SpecLine(**{k: row[k] for k in ("id", "revision_id", *_SPEC_COLUMNS)})
+    line = SpecLine(**{k: row[k] for k in ("id", "revision_id", *_SPEC_COLUMNS)})
+    # У базі прапорець цілим 0/1 (однаково для SQLite і PostgreSQL).
+    line.to_accounting = bool(line.to_accounting)
+    return line
 
 
 

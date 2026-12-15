@@ -1,4 +1,4 @@
-"""Діалоги введення даних: виріб, рядок специфікації, виріб у склад, пароль.
+"""Діалоги введення даних: виріб, рядок специфікації, пароль.
 
 Діалоги лише збирають значення у values(). Зберігає їх викликач через
 сервіс, тож перевірка правил одна, у сервісі.
@@ -7,15 +7,14 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit,
+    QPlainTextEdit, QVBoxLayout,
 )
 
 from ..models import (
     LINE_TYPE_LABELS, Item, SpecLine,
     format_money, parse_money,
 )
-from ..services import AppServices
 
 
 def _combo(labels: dict[str, str], current: str | None = None) -> QComboBox:
@@ -58,28 +57,19 @@ class ItemDialog(_FormDialog):
         self.code_edit = QLineEdit(item.code if item else "")
         self.name_edit = QLineEdit(item.name if item else "")
         self.description_edit = QPlainTextEdit(item.description if item else "")
-        # Назва першої ревізії потрібна лише при створенні; далі її правлять
-        # на вкладці «Загальне», поки ревізія чернетка.
-        self.revision_edit = QLineEdit() if item is None else None
         if item is None:
             self.form.addRow("Каталог", QLabel(folder_text or "поза каталогами"))
         self.form.addRow("Позначення", self.code_edit)
         self.form.addRow("Назва", self.name_edit)
-        if self.revision_edit is not None:
-            self.revision_edit.setPlaceholderText("обов'язково, наприклад «Дослідний зразок»")
-            self.form.addRow("Назва ревізії", self.revision_edit)
         self.form.addRow("Опис", self.description_edit)
         self.resize(450, 320)
 
     def values(self) -> dict:
-        values = {
+        return {
             "code": self.code_edit.text(),
             "name": self.name_edit.text(),
             "description": self.description_edit.toPlainText(),
         }
-        if self.revision_edit is not None:
-            values["revision_name"] = self.revision_edit.text()
-        return values
 
 
 class SpecLineDialog(_FormDialog):
@@ -99,6 +89,10 @@ class SpecLineDialog(_FormDialog):
         self.url_edit = QLineEdit(line.url if line else "")
         self.url_edit.setPlaceholderText("https://...")
         self.note_edit = QLineEdit(line.note if line else "")
+        # Для нового рядка галочка стоїть: більшість комплектуючих закуповується
+        # і має потрапити в облік; зняти її треба лише для винятків.
+        self.accounting_check = QCheckBox("Переносити у звіт для бухгалтерії")
+        self.accounting_check.setChecked(line.to_accounting if line else True)
         self.form.addRow("Позначення", self.designation_edit)
         self.form.addRow("Назва", self.name_edit)
         self.form.addRow("Тип", self.type_combo)
@@ -107,7 +101,8 @@ class SpecLineDialog(_FormDialog):
         self.form.addRow("Ціна за од., грн", self.price_edit)
         self.form.addRow("Посилання", self.url_edit)
         self.form.addRow("Примітка", self.note_edit)
-        self.resize(480, 300)
+        self.form.addRow("Бухгалтерія", self.accounting_check)
+        self.resize(480, 320)
 
     def values(self) -> dict:
         """ValueError, якщо ціна не число (викликач показує через guarded)."""
@@ -124,52 +119,7 @@ class SpecLineDialog(_FormDialog):
             "unit_price_cents": price,
             "url": self.url_edit.text(),
             "note": self.note_edit.text().strip(),
-        }
-
-
-class ComponentDialog(_FormDialog):
-    """Вибір виробу, його ревізії і кількості для додавання в склад.
-
-    Пропонуються всі вироби, крім поточного. Цикл (виріб, що вже містить
-    поточний) відсіює сервіс при збереженні.
-    """
-
-    def __init__(self, services: AppServices, exclude_item_id: int, parent=None):
-        super().__init__("Додати виріб у склад", parent)
-        self.services = services
-        self.module_combo = QComboBox()
-        for item in services.catalog.list_items():
-            if item.id != exclude_item_id:
-                self.module_combo.addItem(f"{item.code}  {item.name}", item.id)
-        self.revision_combo = QComboBox()
-        self.quantity_spin = QSpinBox()
-        self.quantity_spin.setRange(1, 100_000)
-        self.note_edit = QLineEdit()
-        self.form.addRow("Виріб", self.module_combo)
-        self.form.addRow("Ревізія", self.revision_combo)
-        self.form.addRow("Кількість", self.quantity_spin)
-        self.form.addRow("Примітка", self.note_edit)
-        self.module_combo.currentIndexChanged.connect(self._fill_revisions)
-        self._fill_revisions()
-        self.resize(450, 180)
-
-    def _fill_revisions(self) -> None:
-        self.revision_combo.clear()
-        item_id = self.module_combo.currentData()
-        if item_id is None:
-            return
-        revisions = self.services.catalog.list_revisions(item_id)
-        for rev in revisions:
-            state = "зафіксована" if rev.is_released else "чернетка"
-            self.revision_combo.addItem(f"{rev.label} ({state})", rev.id)
-        # За замовчуванням остання ревізія: зазвичай беруть саме її.
-        self.revision_combo.setCurrentIndex(len(revisions) - 1)
-
-    def values(self) -> dict:
-        return {
-            "child_revision_id": self.revision_combo.currentData(),
-            "quantity": self.quantity_spin.value(),
-            "note": self.note_edit.text().strip(),
+            "to_accounting": self.accounting_check.isChecked(),
         }
 
 

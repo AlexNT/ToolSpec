@@ -1,12 +1,15 @@
-"""Вміст файлів у базі (таблиця files).
+"""Опис файлів (таблиця files): де лежить вміст і як його впізнати.
+
+З версії схеми 6 вміст лежить у спільній папці, а тут лише rel_path
+(add_external). Старі рядки тримають вміст у content (add, content).
 
 Файл записується один раз: якщо в базі вже є рядок з тим самим sha256 і
-розміром, повертається його id. Так нова ревізія, яка копіює записи фото,
-і повторна вставка того самого знімка не подвоюють розмір бази.
+розміром, повертається його id. Так повторна вставка того самого знімка (у той самий чи інший виріб)
+не подвоює розмір папки.
 
 Вміст читається окремим запитом лише коли він справді потрібен (показ фото,
 відкриття відео): списки фото і відео тягнуть тільки метадані, інакше
-відкриття ревізії з відео читало б з диска сотні мегабайт.
+відкриття виробу з відео читало б з диска сотні мегабайт.
 """
 
 from __future__ import annotations
@@ -21,13 +24,28 @@ class FilesRepo:
     def __init__(self, db: Database):
         self.db = db
 
-    def add(self, file_name: str, suffix: str, data: bytes) -> int:
-        digest = hashlib.sha256(data).hexdigest()
+    def find(self, digest: str, size_bytes: int) -> int | None:
+        """id наявного файлу з тим самим вмістом або None."""
         row = self.db.query_one(
-            "SELECT id FROM files WHERE sha256 = ? AND size_bytes = ?", (digest, len(data))
+            "SELECT id FROM files WHERE sha256 = ? AND size_bytes = ?", (digest, size_bytes)
         )
-        if row is not None:
-            return int(row["id"])
+        return int(row["id"]) if row else None
+
+    def add_external(self, file_name: str, suffix: str, size_bytes: int, digest: str,
+                     rel_path: str) -> int:
+        """Запис про файл, уже покладений у спільну папку за шляхом rel_path."""
+        return self.db.insert(
+            "INSERT INTO files (file_name, suffix, size_bytes, sha256, content, created_at,"
+            " rel_path) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (file_name, suffix, size_bytes, digest, b"", now_iso(), rel_path),
+        )
+
+    def add(self, file_name: str, suffix: str, data: bytes) -> int:
+        """Вміст у самій базі. Лише для переносу фото версії 1 (legacy_files.py)."""
+        digest = hashlib.sha256(data).hexdigest()
+        existing = self.find(digest, len(data))
+        if existing is not None:
+            return existing
         return self.db.insert(
             "INSERT INTO files (file_name, suffix, size_bytes, sha256, content, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
@@ -43,8 +61,10 @@ class FilesRepo:
         return bytes(row["content"])
 
     def meta(self, file_id: int) -> dict | None:
+        """id, file_name, suffix, size_bytes, rel_path (порожній: вміст у базі)."""
         return self.db.query_one(
-            "SELECT id, file_name, suffix, size_bytes FROM files WHERE id = ?", (file_id,)
+            "SELECT id, file_name, suffix, size_bytes, rel_path FROM files WHERE id = ?",
+            (file_id,),
         )
 
     def delete_orphans(self) -> int:

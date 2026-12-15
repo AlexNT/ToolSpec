@@ -1,12 +1,18 @@
-"""Доступ до ревізій (item_revisions) і їхнього складу (revision_components).
+"""Доступ до ревізій (item_revisions) і складу (revision_components).
 
-Правила на кшталт «зафіксовану ревізію не можна правити» тут не
-перевіряються: це бізнес-логіка, вона в services/catalog_service.py.
+З версії схеми 8 ревізій в інтерфейсі немає: у виробу одна робоча
+ревізія, рядок з найбільшим rev_number (current_for_item). Вона тримає
+специфікацію, фото і відео виробу. Старі ревізії лишились у базі як історія.
+
+Складу з 15.12.2026 в інтерфейсі немає. Тут лишились лише add_component і
+list_components (тести міграції) та delete_links_to_item (видалення виробу).
+
+Права і правила тут не перевіряються, вони в services/.
 """
 
 from __future__ import annotations
 
-from ..models import STATUS_DRAFT, STATUS_RELEASED, Component, Revision
+from ..models import STATUS_DRAFT, Component, Revision
 from .database import Database
 from .timeutil import now_iso
 
@@ -42,10 +48,7 @@ class RevisionsRepo:
     # ---- ревізії ----
 
     def add(self, item_id: int, notes: str, user_id: int | None, name: str = "") -> int:
-        """Нова чернетка з наступним номером для цього виробу.
-
-        Номер (rev_number) лишається для порядку ревізій, людина бачить name.
-        """
+        """Нова ревізія з наступним номером; вона стає робочою ревізією виробу."""
         row = self.db.query_one(
             "SELECT COALESCE(MAX(rev_number), 0) AS m FROM item_revisions WHERE item_id = ?",
             (item_id,),
@@ -67,21 +70,16 @@ class RevisionsRepo:
         )
         return [_to_revision(r) for r in rows]
 
-    def rename(self, revision_id: int, name: str) -> None:
-        self.db.execute("UPDATE item_revisions SET name = ? WHERE id = ?", (name, revision_id))
+    def current_for_item(self, item_id: int) -> Revision | None:
+        """Робоча ревізія виробу (найбільший rev_number) або None, якщо її немає."""
+        row = self.db.query_one(
+            "SELECT * FROM item_revisions WHERE item_id = ? ORDER BY rev_number DESC LIMIT 1",
+            (item_id,),
+        )
+        return _to_revision(row) if row else None
 
     def update_notes(self, revision_id: int, notes: str) -> None:
         self.db.execute("UPDATE item_revisions SET notes = ? WHERE id = ?", (notes, revision_id))
-
-    def mark_released(self, revision_id: int, price_cents: int, user_id: int | None) -> None:
-        self.db.execute(
-            "UPDATE item_revisions SET status = ?, assembly_price_cents = ?,"
-            " released_at = ?, released_by = ? WHERE id = ?",
-            (STATUS_RELEASED, price_cents, now_iso(), user_id, revision_id),
-        )
-
-    def delete(self, revision_id: int) -> None:
-        self.db.execute("DELETE FROM item_revisions WHERE id = ?", (revision_id,))
 
     # ---- склад ----
 
@@ -93,44 +91,21 @@ class RevisionsRepo:
             (revision_id, child_revision_id, quantity, note),
         )
 
-    def get_component(self, component_id: int) -> Component | None:
-        row = self.db.query_one(_COMPONENT_SELECT + " WHERE c.id = ?", (component_id,))
-        return Component(**row) if row else None
-
     def list_components(self, revision_id: int) -> list[Component]:
         rows = self.db.query_all(
             _COMPONENT_SELECT + " WHERE c.revision_id = ? ORDER BY i.code", (revision_id,)
         )
         return [Component(**r) for r in rows]
 
-    def update_component(self, component_id: int, quantity: int, note: str) -> None:
+    def delete_links_to_item(self, child_item_id: int) -> None:
+        """Прибирає давні рядки складу, що посилаються на ревізії цього виробу.
+
+        Перед видаленням виробу: без цього не пустив би зовнішній ключ
+        child_revision_id.
+        """
         self.db.execute(
-            "UPDATE revision_components SET quantity = ?, note = ? WHERE id = ?",
-            (quantity, note, component_id),
-        )
-
-    def delete_component(self, component_id: int) -> None:
-        self.db.execute("DELETE FROM revision_components WHERE id = ?", (component_id,))
-
-    def count_usages(self, revision_id: int) -> int:
-        """У скільки складів входить ця ревізія (щоб не видалити використовувану)."""
-        row = self.db.query_one(
-            "SELECT COUNT(*) AS n FROM revision_components WHERE child_revision_id = ?",
-            (revision_id,),
-        )
-        return int(row["n"])
-
-    def list_parents(self, child_item_id: int) -> list[dict]:
-        """Де використовується виріб: код, назва і ревізія батьківського виробу."""
-        return self.db.query_all(
-            """
-            SELECT DISTINCT pi.id AS item_id, pi.code, pi.name, pr.rev_number, pr.name AS rev_name
-            FROM revision_components c
-            JOIN item_revisions cr ON cr.id = c.child_revision_id
-            JOIN item_revisions pr ON pr.id = c.revision_id
-            JOIN items pi ON pi.id = pr.item_id
-            WHERE cr.item_id = ?
-            ORDER BY pi.code, pr.rev_number
-            """,
+            "DELETE FROM revision_components WHERE child_revision_id IN"
+            " (SELECT id FROM item_revisions WHERE item_id = ?)",
             (child_item_id,),
         )
+

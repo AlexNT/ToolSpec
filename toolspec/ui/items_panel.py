@@ -1,7 +1,8 @@
 """Таблиця виробів з пошуком. Каталог для фільтра задає FoldersPanel через set_folder.
 
 Колонки: позначення, назва, каталог (шлях), автор (логін того, хто створив
-виріб) і стан редагування (чи закрив його адміністратор).
+виріб), стан редагування (чи закрив його адміністратор) і середня оцінка
+зірками з кількістю голосів.
 """
 
 from __future__ import annotations
@@ -11,12 +12,14 @@ from PySide6.QtWidgets import (
     QHeaderView, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..models import RatingSummary
 from .common import Session
 
-HEADERS = ["Позначення", "Назва", "Каталог", "Автор", "Редагування"]
+HEADERS = ["Позначення", "Назва", "Каталог", "Автор", "Редагування", "Оцінка"]
 COL_FOLDER = 2
 COL_AUTHOR = 3
 COL_LOCK = 4
+COL_RATING = 5
 
 
 class ItemsPanel(QWidget):
@@ -66,6 +69,9 @@ class ItemsPanel(QWidget):
         self.list.clear()
         paths: dict[int | None, str] = {}
         selected = None
+        # Оцінки всіх виробів одним запитом, а не запитом на кожен рядок:
+        # з хмарною базою кожен запит коштує десятки мілісекунд.
+        ratings = services.feedback.rating_summaries()
         for item in services.catalog.list_items(self.search_edit.text(), folder_ids):
             if item.folder_id not in paths:
                 paths[item.folder_id] = services.folders.path(item.folder_id)
@@ -73,18 +79,27 @@ class ItemsPanel(QWidget):
                 item.code, item.name, paths[item.folder_id] or "-",
                 item.author_login or "-",
                 "закрито" if item.edit_locked else "відкрито",
+                ratings.get(item.id, RatingSummary()).text,
             ])
             row.setData(0, Qt.ItemDataRole.UserRole, item.id)
             self.list.addTopLevelItem(row)
             if item.id == keep:
                 selected = row
-        for col in (0, COL_FOLDER, COL_AUTHOR, COL_LOCK):
+        for col in (0, COL_FOLDER, COL_AUTHOR, COL_LOCK, COL_RATING):
             self.list.resizeColumnToContents(col)
         if selected is not None:
             self.list.setCurrentItem(selected)
         self.list.blockSignals(False)
         # Сигнал вручну: при blockSignals зміна поточного рядка не повідомлялась.
         self.item_selected.emit(self.current_item_id())
+
+    def refresh_ratings(self) -> None:
+        """Оновлює лише колонку оцінок, не чіпаючи вибору і сортування."""
+        ratings = self.session.services.feedback.rating_summaries()
+        for index in range(self.list.topLevelItemCount()):
+            row = self.list.topLevelItem(index)
+            item_id = row.data(0, Qt.ItemDataRole.UserRole)
+            row.setText(COL_RATING, ratings.get(item_id, RatingSummary()).text)
 
     def _on_current(self, *_args) -> None:
         self.item_selected.emit(self.current_item_id())

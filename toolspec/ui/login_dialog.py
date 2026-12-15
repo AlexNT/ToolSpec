@@ -1,102 +1,74 @@
-"""Вікна входу і створення першого адміністратора."""
+"""Вікно входу: лише через Google-акаунт організації.
+
+Вхід логіном і паролем ToolSpec прибрано (рішення Oleksii, 15.12.2026):
+усі, включно з адміністратором, входять робочою поштою Google. Саму
+перевірку робить services/google_auth.py, це вікно лише запускає вхід і
+показує, що відбувається. Перший вхід відкриває браузер; далі програма
+входить сама за збереженим токеном і це вікно не показує.
+"""
 
 from __future__ import annotations
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout,
+    QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout,
 )
 
-from ..models import User
-from ..services.auth_service import AuthError, AuthService
+from ..services.google_auth import GoogleAuth, GoogleAuthError, GoogleIdentity
 
 
-class LoginDialog(QDialog):
-    """Запитує логін і пароль. Після accept() користувач у self.user."""
+class GoogleSignInDialog(QDialog):
+    """Кнопка «Увійти через Google». Після accept() людина в self.identity.
 
-    def __init__(self, auth: AuthService, last_login: str = "", parent=None):
-        """last_login: логін з попереднього успішного входу, підставляється в поле."""
+    wants_db_settings=True: людина натиснула «База даних...», app.py
+    відкриває вікно налаштувань і потім показує вхід знову.
+    """
+
+    wants_db_settings = False
+
+    def __init__(self, google: GoogleAuth, message: str = "", parent=None):
         super().__init__(parent)
-        self.auth = auth
-        self.user: User | None = None
+        self.google = google
+        self.identity: GoogleIdentity | None = None
         self.setWindowTitle("ToolSpec: вхід")
-
-        self.login_edit = QLineEdit(last_login)
-        self.password_edit = QLineEdit()
-        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
-
-        form = QFormLayout()
-        form.addRow("Логін", self.login_edit)
-        form.addRow("Пароль", self.password_edit)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        text = message or (
+            f"Увійдіть робочим акаунтом Google @{google.org.domain}. Відкриється браузер;"
+            " після входу поверніться в ToolSpec."
         )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Увійти")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Скасувати")
-        buttons.accepted.connect(self._try_login)
-        buttons.rejected.connect(self.reject)
-
+        self.label = QLabel(text)
+        self.label.setWordWrap(True)
+        self.sign_in_button = QPushButton("Увійти через Google")
+        self.sign_in_button.setDefault(True)
+        self.sign_in_button.clicked.connect(self._sign_in)
+        settings_button = QPushButton("База даних...")
+        settings_button.clicked.connect(self._open_db_settings)
+        cancel_button = QPushButton("Скасувати")
+        cancel_button.clicked.connect(self.reject)
+        row = QHBoxLayout()
+        row.addWidget(self.sign_in_button)
+        row.addStretch(1)
+        row.addWidget(settings_button)
+        row.addWidget(cancel_button)
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(buttons)
-        # Якщо логін уже підставлено, курсор одразу в поле пароля.
-        (self.password_edit if last_login else self.login_edit).setFocus()
+        layout.addWidget(self.label)
+        layout.addLayout(row)
+        self.setMinimumWidth(480)
 
-    def _try_login(self) -> None:
+    def _sign_in(self) -> None:
+        self.label.setText("Завершіть вхід у браузері (до 5 хвилин)...")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.processEvents()
         try:
-            self.user = self.auth.login(self.login_edit.text(), self.password_edit.text())
-        except AuthError as exc:
+            self.identity = self.google.sign_in(interactive=True)
+        except GoogleAuthError as exc:
+            QApplication.restoreOverrideCursor()
+            self.label.setText(str(exc))
             QMessageBox.warning(self, "Вхід", str(exc))
-            self.password_edit.clear()
-            self.password_edit.setFocus()
             return
+        QApplication.restoreOverrideCursor()
         self.accept()
 
-
-class FirstAdminDialog(QDialog):
-    """Показується, коли в базі ще немає жодного користувача."""
-
-    def __init__(self, auth: AuthService, parent=None):
-        super().__init__(parent)
-        self.auth = auth
-        self.user: User | None = None
-        self.setWindowTitle("ToolSpec: перший запуск")
-
-        self.login_edit = QLineEdit("admin")
-        self.name_edit = QLineEdit()
-        self.password_edit = QLineEdit()
-        self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.repeat_edit = QLineEdit()
-        self.repeat_edit.setEchoMode(QLineEdit.EchoMode.Password)
-
-        form = QFormLayout()
-        form.addRow("Логін", self.login_edit)
-        form.addRow("Ім'я", self.name_edit)
-        form.addRow("Пароль", self.password_edit)
-        form.addRow("Ще раз", self.repeat_edit)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Створити")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Скасувати")
-        buttons.accepted.connect(self._create)
-        buttons.rejected.connect(self.reject)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Користувачів ще немає. Створіть обліковий запис адміністратора."))
-        layout.addLayout(form)
-        layout.addWidget(buttons)
-
-    def _create(self) -> None:
-        if self.password_edit.text() != self.repeat_edit.text():
-            QMessageBox.warning(self, "Перший запуск", "Паролі не збігаються")
-            return
-        try:
-            self.user = self.auth.create_first_admin(
-                self.login_edit.text(), self.name_edit.text().strip(), self.password_edit.text()
-            )
-        except AuthError as exc:
-            QMessageBox.warning(self, "Перший запуск", str(exc))
-            return
-        self.accept()
+    def _open_db_settings(self) -> None:
+        # Метод, а не замикання: інакше вікно жило б до кінця роботи Python і Qt падав би при виході.
+        self.wants_db_settings = True
+        self.reject()

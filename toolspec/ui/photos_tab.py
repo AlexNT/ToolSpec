@@ -1,4 +1,4 @@
-"""Вкладка фото ревізії: мініатюри виробу і деталей, перегляд вибраного фото,
+"""Вкладка фото виробу: мініатюри виробу і деталей, перегляд вибраного фото,
 додавання з файлу або з буфера обміну (кнопка чи Ctrl+V).
 
 Вміст фото лежить у базі; мініатюри будуються з байтів через
@@ -119,7 +119,7 @@ class PhotosTab(QWidget):
             self._show_preview()
             return
         line_names = {}
-        for line in self.session.services.composition.list_lines(self.revision_id):
+        for line in self.session.services.spec.list_lines(self.revision_id):
             line_names[line.id] = f"{line.designation} {line.name}".strip()
             self.target_combo.addItem(f"Деталь: {line_names[line.id]}", line.id)
         for photo in media.list_photos(self.revision_id):

@@ -1,4 +1,6 @@
 PySide6>=6.6
 pytest>=8
-# Для роботи з PostgreSQL (Cloud SQL) розкоментувати:
-# psycopg[binary]>=3.1
+# PostgreSQL (Neon). Колесо binary несе свою libpq, окремо ставити нічого не треба.
+psycopg[binary]>=3.2
+# Шифрування файлу спільного підключення (AES-GCM).
+cryptography>=42

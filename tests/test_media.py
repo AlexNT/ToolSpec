@@ -1,4 +1,4 @@
-"""Фото і відео в базі: збереження, спільні файли між ревізіями, ліміти,
+"""Фото і відео: збереження, спільні файли між виробами, ліміти,
 перенос фото версії 1 з диска, вставка з буфера обміну."""
 
 import pytest
@@ -12,8 +12,8 @@ from toolspec.services.media_limits import MediaError
 
 @pytest.fixture
 def rev(services, designer):
-    item = services.catalog.create_item(designer, "М-1", "Модуль", revision_name="А")
-    return services.catalog.list_revisions(item.id)[0]
+    item = services.catalog.create_item(designer, "М-1", "Модуль")
+    return services.catalog.current_revision(item.id)
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def video_file(tmp_path):
 
 def test_photo_stored_in_database(services, designer, rev, photo_file, tmp_path):
     media = services.media
-    line_id = services.composition.add_line(designer, rev.id, name="Плата")
+    line_id = services.spec.add_line(designer, rev.id, name="Плата")
     media.add_photo(designer, rev.id, photo_file, "Загальний вигляд")
     media.add_photo(designer, rev.id, photo_file, "Плата", spec_line_id=line_id)
     photos = media.list_photos(rev.id)
@@ -40,38 +40,37 @@ def test_photo_stored_in_database(services, designer, rev, photo_file, tmp_path)
     assert not (tmp_path / "files").exists()
 
 
-def test_photos_and_videos_shared_with_new_revision(services, designer, rev, photo_file, video_file):
+def test_same_file_shared_between_items(services, designer, rev, photo_file, video_file):
     media = services.media
+    other = services.catalog.create_item(designer, "М-2", "Інший модуль")
+    rev2 = services.catalog.current_revision(other.id)
     media.add_photo(designer, rev.id, photo_file)
     media.add_video(designer, rev.id, video_file, "Робота стенда")
-    rev2 = services.catalog.new_revision(designer, rev.item_id, "Б")
-    assert len(media.list_photos(rev2.id)) == 1
-    assert [v.caption for v in media.list_videos(rev2.id)] == ["Робота стенда"]
-    assert services.repos.files.count() == 2  # не скопійовано, а спільне
+    media.add_photo(designer, rev2.id, photo_file)
+    assert services.repos.files.count() == 2  # той самий знімок не записано вдруге
 
-    # Видалення з нової ревізії лишає файли старій.
+    # Видалення в одному виробі лишає файл іншому.
     media.delete_photo(designer, media.list_photos(rev2.id)[0].id)
-    media.delete_video(designer, media.list_videos(rev2.id)[0].id)
     assert services.repos.files.count() == 2
-    # Видалення останніх посилань прибирає файли з бази.
+    # Видалення останніх посилань прибирає записи файлів.
     media.delete_photo(designer, media.list_photos(rev.id)[0].id)
     media.delete_video(designer, media.list_videos(rev.id)[0].id)
     assert services.repos.files.count() == 0
 
 
-def test_delete_revision_and_item_clean_files(services, designer, rev, photo_file, video_file):
+def test_delete_item_cleans_files(services, designer, rev, photo_file, video_file):
     media = services.media
-    rev2 = services.catalog.new_revision(designer, rev.item_id, "Б")
-    media.add_video(designer, rev2.id, video_file)
-    services.catalog.delete_revision(designer, rev2.id)
-    assert services.repos.files.count() == 0
+    media.add_video(designer, rev.id, video_file)
     media.add_photo(designer, rev.id, photo_file)
     services.catalog.delete_item(designer, rev.item_id)
     assert services.repos.files.count() == 0
 
 
 def test_video_export_for_player(services, designer, rev, video_file, tmp_path):
-    svc = build_services(services.repos.db.url, temp_dir=tmp_path / "tmp")
+    db = services.repos.db
+    # search_path: у прогоні на PostgreSQL таблиці тесту лежать в окремій схемі.
+    svc = build_services(db.url, temp_dir=tmp_path / "tmp", search_path=db.search_path,
+                         files_root=services.media.store.root)
     svc.media.add_video(designer, rev.id, video_file)
     video = svc.media.list_videos(rev.id)[0]
     path = svc.media.export_video(video)

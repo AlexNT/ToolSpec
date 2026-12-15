@@ -38,13 +38,6 @@ class Session:
         """Чи може користувач правити саме цей виріб (автор, замок адміністратора)."""
         return bool(item_id) and self.services.catalog.can_edit_item(self.user, item_id)
 
-    def can_edit_revision(self, revision_id: int) -> bool:
-        """Ревізія доступна для правки: виріб дозволений і ревізія ще чернетка."""
-        if not revision_id:
-            return False
-        rev = self.services.catalog.get_revision(revision_id)
-        return not rev.is_released and self.can_edit_item(rev.item_id)
-
 
 def guarded(parent: QWidget, action: Callable[[], Any]) -> tuple[bool, Any]:
     """Виконує action; при помилці правил показує повідомлення.

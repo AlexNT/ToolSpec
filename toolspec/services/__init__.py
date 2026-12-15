@@ -9,10 +9,12 @@ from pathlib import Path
 from ..db import Repositories, open_database
 from .auth_service import AuthService
 from .catalog_service import CatalogService
-from .composition_service import CompositionService
+from .feedback_service import FeedbackService
 from .folder_service import FolderService
 from .legacy_files import migrate_legacy_files
+from .file_store import FileStore
 from .media_service import MediaService
+from .spec_service import SpecService
 
 
 @dataclass
@@ -20,26 +22,33 @@ class AppServices:
     repos: Repositories
     auth: AuthService
     catalog: CatalogService
-    composition: CompositionService
+    spec: SpecService
     folders: FolderService
     media: MediaService
+    feedback: FeedbackService
 
     def close(self) -> None:
         self.repos.db.close()
 
 
 def build_services(database_url: str, legacy_files_dir: Path | None = None,
-                   temp_dir: Path | None = None) -> AppServices:
+                   temp_dir: Path | None = None, search_path: str | None = None,
+                   files_root: Path | None = None) -> AppServices:
     """legacy_files_dir: папка фото версії 1, звідки вони переносяться в базу.
-    temp_dir: куди розпаковувати відео для перегляду (None: системна тимчасова)."""
-    repos = open_database(database_url)
+    temp_dir: куди розпаковувати відео для перегляду (None: системна тимчасова).
+    search_path: схема PostgreSQL, лише для тестів.
+    files_root: спільна папка для фото і відео (Google Диск). None: не задано,
+    тоді додати файл не можна, а старі файли з бази читаються як і раніше.
+    Помилки: DatabaseError, якщо базу не вдалось відкрити."""
+    repos = open_database(database_url, search_path)
     if legacy_files_dir is not None:
         migrate_legacy_files(repos, legacy_files_dir)
     return AppServices(
         repos=repos,
         auth=AuthService(repos),
         catalog=CatalogService(repos),
-        composition=CompositionService(repos),
+        spec=SpecService(repos),
         folders=FolderService(repos),
-        media=MediaService(repos, temp_dir),
+        media=MediaService(repos, temp_dir, FileStore(files_root)),
+        feedback=FeedbackService(repos),
     )

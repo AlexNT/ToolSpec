@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .database import Database
+from .database import SQLITE, Database, DatabaseError, is_postgres_url, mask_url
+from .feedback_repo import CommentsRepo, RatingsRepo
 from .files_repo import FilesRepo
 from .folders_repo import FoldersRepo
 from .items_repo import ItemsRepo
@@ -29,12 +30,25 @@ class Repositories:
     media: MediaRepo
     files: FilesRepo
     folders: FoldersRepo
+    comments: CommentsRepo
+    ratings: RatingsRepo
 
 
-def open_database(url: str) -> Repositories:
-    """Відкриває базу, створює відсутні таблиці і повертає репозиторії."""
-    db = Database(url)
-    create_schema(db)
+def open_database(url: str, search_path: str | None = None) -> Repositories:
+    """Відкриває базу, створює відсутні таблиці і повертає репозиторії.
+
+    search_path: схема PostgreSQL (лише тести). Помилки: DatabaseError.
+    """
+    db = Database(url, search_path)
+    try:
+        create_schema(db)
+    except Exception as exc:
+        db.close()
+        if db.dialect == SQLITE or isinstance(exc, DatabaseError):
+            raise
+        # Помилка хмарної бази (обрив, немає прав) стає DatabaseError, щоб
+        # інтерфейс показав вікно вибору бази, а не впав.
+        raise DatabaseError(f"Не вдалось підготувати таблиці в PostgreSQL: {exc}") from exc
     return Repositories(
         db=db,
         users=UsersRepo(db),
@@ -44,4 +58,6 @@ def open_database(url: str) -> Repositories:
         media=MediaRepo(db),
         files=FilesRepo(db),
         folders=FoldersRepo(db),
+        comments=CommentsRepo(db),
+        ratings=RatingsRepo(db),
     )

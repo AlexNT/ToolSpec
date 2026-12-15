@@ -11,9 +11,9 @@ def test_tree_and_filter_with_subfolders(services, designer):
     stands = folders.create(designer, "Стенди")
     electro = folders.create(designer, "Електроніка", stands)
     other = folders.create(designer, "Інше")
-    a = services.catalog.create_item(designer, "ОС-1", "Стенд", folder_id=stands, revision_name="А")
-    b = services.catalog.create_item(designer, "ОС-2", "Плата", folder_id=electro, revision_name="А")
-    services.catalog.create_item(designer, "ОС-3", "Поза каталогом", revision_name="А")
+    a = services.catalog.create_item(designer, "ОС-1", "Стенд", folder_id=stands)
+    b = services.catalog.create_item(designer, "ОС-2", "Плата", folder_id=electro)
+    services.catalog.create_item(designer, "ОС-3", "Поза каталогом")
 
     tree = folders.tree()
     assert [n.folder.name for n in tree] == ["Інше", "Стенди"]
@@ -44,7 +44,7 @@ def test_delete_keeps_items_and_subfolders(services, designer):
     top = folders.create(designer, "Верх")
     mid = folders.create(designer, "Середній", top)
     folders.create(designer, "Низ", mid)
-    item = services.catalog.create_item(designer, "ОС-1", "Стенд", folder_id=mid, revision_name="А")
+    item = services.catalog.create_item(designer, "ОС-1", "Стенд", folder_id=mid)
     with pytest.raises(CatalogError, match="не порожній"):
         folders.delete(designer, mid)
     folders.delete(designer, mid, force=True)
@@ -59,7 +59,7 @@ def test_move_item_rights(services, admin, designer, viewer):
     folder = services.folders.create(designer, "Стенди")
     with pytest.raises(AccessDenied):
         services.folders.create(viewer, "Мій")
-    item = services.catalog.create_item(designer, "ОС-1", "Стенд", revision_name="А")
+    item = services.catalog.create_item(designer, "ОС-1", "Стенд")
     services.folders.move_item(designer, item.id, folder)
     assert services.catalog.get_item(item.id).folder_id == folder
     services.catalog.set_edit_locked(admin, item.id, True)

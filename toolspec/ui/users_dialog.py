@@ -1,4 +1,10 @@
-"""Керування користувачами (лише для адміністратора)."""
+"""Керування користувачами (лише для адміністратора).
+
+Усі входять через Google, тому людина в списку це пошта, ім'я, роль і стан.
+Запити на доступ (перший вхід невідомої пошти) стоять угорі зі станом
+«очікує»: адміністратор відкриває запис, ставить роль і «Може входити».
+Збереження запису і є схвалення (UsersRepo.update скидає pending).
+"""
 
 from __future__ import annotations
 
@@ -10,29 +16,31 @@ from PySide6.QtWidgets import (
 
 from ..models import ROLE_LABELS, ROLE_VIEWER, User
 from .common import Session, guarded
-from .dialogs import PasswordDialog, _FormDialog, _combo
+from .dialogs import _FormDialog, _combo
+
+
+def user_state(user: User) -> str:
+    if user.pending:
+        return "очікує схвалення"
+    return "активний" if user.is_active else "вимкнений"
 
 
 class UserEditDialog(_FormDialog):
-    """Новий користувач (user=None, з паролем) або правка існуючого (без пароля)."""
+    """Нова людина за поштою (user=None) або правка наявного запису чи запиту."""
 
     def __init__(self, user: User | None = None, parent=None):
         super().__init__("Користувач", parent)
-        self.login_edit = QLineEdit(user.login if user else "")
-        self.login_edit.setEnabled(user is None)
+        self.email_edit = QLineEdit(user.email if user else "")
+        self.email_edit.setPlaceholderText("ім'я@taf-ua.com")
         self.name_edit = QLineEdit(user.full_name if user else "")
         self.role_combo = _combo(ROLE_LABELS, user.role if user else ROLE_VIEWER)
         self.active_check = QCheckBox("Може входити")
-        self.active_check.setChecked(user.is_active if user else True)
-        self.form.addRow("Логін", self.login_edit)
+        # Запит відкривається з уже поставленою галкою: зазвичай його відкривають, щоб схвалити.
+        self.active_check.setChecked(True if user is None or user.pending else user.is_active)
+        self.form.addRow("Пошта Google", self.email_edit)
         self.form.addRow("Ім'я", self.name_edit)
         self.form.addRow("Роль", self.role_combo)
         self.form.addRow("", self.active_check)
-        self.password_edit = None
-        if user is None:
-            self.password_edit = QLineEdit()
-            self.password_edit.setEchoMode(QLineEdit.EchoMode.Password)
-            self.form.addRow("Пароль", self.password_edit)
 
 
 class UsersDialog(QDialog):
@@ -42,16 +50,15 @@ class UsersDialog(QDialog):
         self.setWindowTitle("Користувачі")
         self.users: list[User] = []
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Логін", "Ім'я", "Роль", "Активний"])
+        self.table.setHorizontalHeaderLabels(["Пошта", "Ім'я", "Роль", "Стан"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         add_btn = QPushButton("Додати")
-        edit_btn = QPushButton("Змінити")
-        password_btn = QPushButton("Скинути пароль")
+        edit_btn = QPushButton("Змінити / схвалити")
         close_btn = QPushButton("Закрити")
         buttons = QHBoxLayout()
-        for btn in (add_btn, edit_btn, password_btn):
-            buttons.addWidget(btn)
+        buttons.addWidget(add_btn)
+        buttons.addWidget(edit_btn)
         buttons.addStretch(1)
         buttons.addWidget(close_btn)
         layout = QVBoxLayout(self)
@@ -59,19 +66,20 @@ class UsersDialog(QDialog):
         layout.addLayout(buttons)
         add_btn.clicked.connect(self._add)
         edit_btn.clicked.connect(self._edit)
-        password_btn.clicked.connect(self._reset_password)
         close_btn.clicked.connect(self.accept)
         self.table.doubleClicked.connect(self._edit)
-        self.resize(560, 360)
+        self.resize(640, 360)
         self._fill()
 
     def _fill(self) -> None:
         ok, users = guarded(self, lambda: self.session.services.auth.list_users(self.session.user))
-        self.users = users if ok else []
+        # Запити першими: саме їх адміністратор шукає, відкриваючи вікно.
+        self.users = sorted(users, key=lambda u: (not u.pending, u.email or u.login)) if ok else []
         self.table.setRowCount(len(self.users))
         for row, user in enumerate(self.users):
             for col, text in enumerate((
-                user.login, user.full_name, ROLE_LABELS[user.role], "так" if user.is_active else "ні",
+                user.email or f"({user.login}, без пошти)", user.full_name,
+                ROLE_LABELS[user.role], user_state(user),
             )):
                 cell = QTableWidgetItem(text)
                 cell.setData(Qt.ItemDataRole.UserRole, user.id)
@@ -85,9 +93,9 @@ class UsersDialog(QDialog):
     def _add(self) -> None:
         dialog = UserEditDialog(parent=self)
         if dialog.exec():
-            ok, _ = guarded(self, lambda: self.session.services.auth.add_user(
-                self.session.user, dialog.login_edit.text(), dialog.name_edit.text().strip(),
-                dialog.password_edit.text(), dialog.role_combo.currentData()))
+            ok, _ = guarded(self, lambda: self.session.services.auth.add_user_by_email(
+                self.session.user, dialog.email_edit.text(), dialog.name_edit.text(),
+                dialog.role_combo.currentData()))
             if ok:
                 self._fill()
 
@@ -97,17 +105,14 @@ class UsersDialog(QDialog):
             return
         dialog = UserEditDialog(user, parent=self)
         if dialog.exec():
-            ok, _ = guarded(self, lambda: self.session.services.auth.update_user(
-                self.session.user, user.id, dialog.name_edit.text().strip(),
-                dialog.role_combo.currentData(), dialog.active_check.isChecked()))
+            auth, actor = self.session.services.auth, self.session.user
+
+            def save() -> None:
+                if dialog.email_edit.text().strip().lower() != user.email:
+                    auth.set_email(actor, user.id, dialog.email_edit.text())
+                auth.update_user(actor, user.id, dialog.name_edit.text().strip(),
+                                 dialog.role_combo.currentData(), dialog.active_check.isChecked())
+
+            ok, _ = guarded(self, save)
             if ok:
                 self._fill()
-
-    def _reset_password(self) -> None:
-        user = self._current()
-        if user is None:
-            return
-        dialog = PasswordDialog(f"Новий пароль для {user.login}", self)
-        if dialog.exec():
-            guarded(self, lambda: self.session.services.auth.set_password(
-                self.session.user, user.id, dialog.password()))

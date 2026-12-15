@@ -31,7 +31,8 @@ DISCIPLINE_LABELS = {
     "mixed": "Змішаний",
 }
 
-# Статус ревізії
+# Статус ревізії. З версії схеми 8 ревізій в інтерфейсі немає і статус не
+# перевіряється; коди лишились, бо колонка status у базі обов'язкова.
 STATUS_DRAFT = "draft"
 STATUS_RELEASED = "released"
 STATUS_LABELS = {STATUS_DRAFT: "Чернетка", STATUS_RELEASED: "Зафіксована"}
@@ -51,6 +52,8 @@ class User:
     full_name: str
     role: str
     is_active: bool
+    email: str = ""        # пошта Google-акаунта, порожня для входу лише паролем
+    pending: bool = False  # чекає схвалення адміністратором після першого входу через Google
 
 
 @dataclass
@@ -78,6 +81,13 @@ class Folder:
 
 @dataclass
 class Revision:
+    """Ревізія з таблиці item_revisions.
+
+    Людина ревізій більше не бачить: у кожного виробу є одна робоча ревізія
+    (найбільший rev_number), що тримає його специфікацію, фото і
+    відео. Старі ревізії лежать у базі як історія.
+    """
+
     id: int
     item_id: int
     rev_number: int
@@ -101,7 +111,7 @@ class Revision:
 
 @dataclass
 class Component:
-    """Рядок складу: ревізія модуля, що входить у ревізію виробу."""
+    """Давній рядок складу (складу в програмі з 15.12.2026 немає, див. schema.py)."""
 
     id: int
     revision_id: int
@@ -128,6 +138,7 @@ class SpecLine:
     unit_price_cents: int
     url: str
     note: str
+    to_accounting: bool = True  # переносити рядок у звіт для бухгалтерії
 
     @property
     def total_cents(self) -> int:
@@ -160,6 +171,34 @@ class Video:
     file_name: str
     suffix: str
     size_bytes: int
+
+
+@dataclass
+class Comment:
+    """Коментар до виробу. author: ім'я автора для показу (або логін, або пошта)."""
+
+    id: int
+    item_id: int
+    user_id: int | None
+    body: str
+    created_at: str
+    updated_at: str | None
+    author: str = ""
+
+
+@dataclass
+class RatingSummary:
+    """Середня оцінка виробу і кількість голосів. average 0.0, якщо голосів немає."""
+
+    average: float = 0.0
+    count: int = 0
+
+    @property
+    def text(self) -> str:
+        """Для таблиці виробів: «4,3 ★ (7)» або «-», якщо ще ніхто не оцінив."""
+        if not self.count:
+            return "-"
+        return f"{self.average:.1f}".replace(".", ",") + f" ★ ({self.count})"
 
 
 def format_size(size_bytes: int) -> str:

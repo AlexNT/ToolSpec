@@ -8,7 +8,7 @@ from .permissions import require_edit_item
 
 
 class CatalogError(Exception):
-    """Дія порушує правила каталогу (правка зафіксованої ревізії, цикл у складі...)."""
+    """Дія порушує правила каталогу (цикл у складі, порожня назва...)."""
 
 
 def get_revision(repos: Repositories, revision_id: int) -> Revision:
@@ -25,17 +25,17 @@ def get_item(repos: Repositories, item_id: int) -> Item:
     return item
 
 
-def require_draft(repos: Repositories, revision_id: int) -> Revision:
-    """Повертає ревізію, якщо вона ще чернетка.
+def get_current_revision(repos: Repositories, item_id: int) -> Revision:
+    """Робоча ревізія виробу: у ній лежать склад, специфікація, фото і відео.
 
-    Зафіксована ревізія незмінна: саме це гарантує, що склад і ціна старої
-    ревізії лишаються такими, якими були на момент збирання.
+    Виріб без ревізії буває лише в базі, яку правили руками; для нього
+    робоча ревізія створюється тут же, щоб виріб можна було наповнювати.
     """
-    rev = get_revision(repos, revision_id)
-    if rev.is_released:
-        raise CatalogError(
-            f"Ревізія {rev.label} зафіксована, зміни можливі лише в новій ревізії"
-        )
+    get_item(repos, item_id)
+    rev = repos.revisions.current_for_item(item_id)
+    if rev is None:
+        repos.revisions.add(item_id, "", None)
+        rev = repos.revisions.current_for_item(item_id)
     return rev
 
 
@@ -47,11 +47,11 @@ def require_item_editable(repos: Repositories, user: User, item_id: int) -> Item
 
 
 def require_revision_editable(repos: Repositories, user: User, revision_id: int) -> Revision:
-    """Ревізія, якщо користувач може правити її виріб і вона ще чернетка.
+    """Ревізія, якщо користувач може правити її виріб.
 
-    Права перевіряються першими: людині без прав корисніше почути саме про
-    права, а не про статус ревізії.
+    Статусу «зафіксована» з версії схеми 8 більше немає: від правок виріб
+    захищає лише замок адміністратора (items.edit_locked).
     """
     rev = get_revision(repos, revision_id)
     require_item_editable(repos, user, rev.item_id)
-    return require_draft(repos, revision_id)
+    return rev

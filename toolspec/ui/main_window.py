@@ -1,7 +1,7 @@
-"""Головне вікно: каталоги, таблиця виробів, дерево складу, картка ревізії, панель дій.
+"""Головне вікно: каталоги, таблиця виробів, картка виробу, панель дій.
 
-Розкладка зліва направо: дерево каталогів | таблиця виробів над деревом
-складу вибраного виробу | картка ревізії.
+Розкладка зліва направо: дерево каталогів | таблиця виробів | картка
+виробу. Ревізій і складу (вкладення виробів) немає з 15.12.2026.
 
 Вікно лише з'єднує панелі сигналами і викликає сервіси на кнопках панелі
 інструментів. Окремі панелі лежать у своїх файлах.
@@ -13,18 +13,15 @@ from typing import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import (
-    QApplication, QInputDialog, QLabel, QMainWindow, QSplitter, QToolBar,
-)
+from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QSplitter, QToolBar
 
 from ..models import ROLE_LABELS
 from ..services.permissions import can_manage_users
 from .common import Session, confirm, guarded
-from .dialogs import ItemDialog, PasswordDialog
+from .dialogs import ItemDialog
 from .folders_panel import FolderPickDialog, FoldersPanel
 from .items_panel import ItemsPanel
-from .revision_card import RevisionCard
-from .structure_panel import StructurePanel
+from .item_card import ItemCard
 from .theme import DARK, LIGHT, apply_theme, normalize
 from .users_dialog import UsersDialog
 
@@ -47,17 +44,10 @@ class MainWindow(QMainWindow):
 
         self.folders = FoldersPanel(session)
         self.items = ItemsPanel(session)
-        self.structure = StructurePanel(session)
-        self.card = RevisionCard(session)
-        # Середня колонка: таблиця виробів зверху, склад вибраного виробу знизу.
-        # Так ліву частину займають каталоги, а трьох колонок вистачає.
-        middle = QSplitter(Qt.Orientation.Vertical)
-        middle.addWidget(self.items)
-        middle.addWidget(self.structure)
-        middle.setSizes([420, 320])
+        self.card = ItemCard(session)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.folders)
-        splitter.addWidget(middle)
+        splitter.addWidget(self.items)
         splitter.addWidget(self.card)
         splitter.setSizes([260, 560, 640])
         self.setCentralWidget(splitter)
@@ -65,11 +55,8 @@ class MainWindow(QMainWindow):
 
         self.folders.folder_selected.connect(self.items.set_folder)
         self.items.item_selected.connect(self._on_item)
-        self.structure.revision_selected.connect(self._on_revision)
-        self.structure.changed.connect(self._refresh_card)
-        self.card.changed.connect(self._refresh_card)
-        # Назва ревізії могла змінитись на вкладці «Загальне».
-        self.card.changed.connect(self.structure.refresh_labels)
+        # Оцінка могла змінитись на вкладці «Відгуки»: оновити колонку в таблиці.
+        self.card.changed.connect(self.items.refresh_ratings)
 
         self.status_label = QLabel()
         self.statusBar().addWidget(self.status_label)
@@ -94,15 +81,10 @@ class MainWindow(QMainWindow):
         self.delete_item_action = add("Видалити виріб", self._delete_item, edit)
         self.move_item_action = add("Перемістити в каталог", self._move_item, edit)
         bar.addSeparator()
-        self.new_rev_action = add("Нова ревізія", self._new_revision, edit)
-        self.release_action = add("Зафіксувати ревізію", self._release, edit)
-        self.delete_rev_action = add("Видалити чернетку", self._delete_revision, edit)
-        bar.addSeparator()
         # Замок редагування ставить і знімає лише адміністратор.
         self.lock_action = add("Закрити редагування", self._toggle_lock,
                                can_manage_users(self.session.user))
         add("Користувачі", self._users, can_manage_users(self.session.user))
-        add("Змінити свій пароль", self._change_password)
         bar.addSeparator()
         self.dark_action = add("Темна тема", self._toggle_theme)
         self.dark_action.setCheckable(True)
@@ -111,33 +93,23 @@ class MainWindow(QMainWindow):
     # ---- реакція на вибір ----
 
     def _on_item(self, item_id: int) -> None:
-        self.structure.show_item(item_id)
+        self._show_in_card(item_id)
         editable = self.session.can_edit_item(item_id)
-        for action in (self.edit_item_action, self.delete_item_action, self.new_rev_action,
-                       self.move_item_action):
+        for action in (self.edit_item_action, self.delete_item_action, self.move_item_action):
             action.setEnabled(editable)
         self.lock_action.setEnabled(bool(item_id))
         if item_id:
             locked = self.session.services.catalog.get_item(item_id).edit_locked
             self.lock_action.setText("Відкрити редагування" if locked else "Закрити редагування")
 
-    def _on_revision(self, revision_id: int) -> None:
-        self.card.show_revision(revision_id)
-        root_rev = self.structure.current_revision_id()
-        draft = self.session.can_edit_revision(root_rev)
-        # Фіксація і видалення стосуються ревізії, вибраної вгорі середньої
-        # панелі, а не вкладеного модуля, на який клікнули в дереві.
-        self.release_action.setEnabled(draft)
-        self.delete_rev_action.setEnabled(draft)
-        if revision_id:
-            rev = self.session.services.catalog.get_revision(revision_id)
-            item = self.session.services.catalog.get_item(rev.item_id)
-            self.status_label.setText(f"У картці: {item.code} {rev.label}")
+    def _show_in_card(self, item_id: int) -> None:
+        """Картка показує виріб, вибраний у таблиці."""
+        self.card.show_item(item_id)
+        if item_id:
+            item = self.session.services.catalog.get_item(item_id)
+            self.status_label.setText(f"У картці: {item.code}  {item.name}")
         else:
             self.status_label.clear()
-
-    def _refresh_card(self) -> None:
-        self.card.show_revision(self.card.revision_id)
 
     # ---- дії з виробами ----
 
@@ -166,7 +138,8 @@ class MainWindow(QMainWindow):
 
     def _delete_item(self) -> None:
         item_id = self.items.current_item_id()
-        if not item_id or not confirm(self, "Видалити виріб з усіма ревізіями, фото і відео?"):
+        if not item_id or not confirm(
+            self, "Видалити виріб разом зі специфікацією, фото, відео і відгуками?"):
             return
         ok, _ = guarded(self, lambda: self.session.services.catalog.delete_item(
             self.session.user, item_id))
@@ -184,41 +157,6 @@ class MainWindow(QMainWindow):
                 self.session.user, item_id, dialog.folder_id()))
             if ok:
                 self.items.reload(item_id)
-
-    # ---- дії з ревізіями ----
-
-    def _new_revision(self) -> None:
-        """Назву нової ревізії людина вводить сама; порожню сервіс не прийме."""
-        item_id = self.items.current_item_id()
-        base = self.structure.current_revision_id() or None
-        name, entered = QInputDialog.getText(
-            self, "Нова ревізія", "Назва ревізії (копія вибраної ревізії):")
-        if not entered:
-            return
-        ok, rev = guarded(self, lambda: self.session.services.catalog.new_revision(
-            self.session.user, item_id, name, base))
-        if ok:
-            self.structure.show_item(item_id, rev.id)
-
-    def _release(self) -> None:
-        rev_id = self.structure.current_revision_id()
-        if not rev_id or not confirm(
-            self, "Після фіксації склад, специфікацію і ціну ревізії змінити не можна. Зафіксувати?"
-        ):
-            return
-        ok, _ = guarded(self, lambda: self.session.services.catalog.release_revision(
-            self.session.user, rev_id))
-        if ok:
-            self.structure.show_item(self.items.current_item_id(), rev_id)
-
-    def _delete_revision(self) -> None:
-        rev_id = self.structure.current_revision_id()
-        if not rev_id or not confirm(self, "Видалити чернетку ревізії?"):
-            return
-        ok, _ = guarded(self, lambda: self.session.services.catalog.delete_revision(
-            self.session.user, rev_id))
-        if ok:
-            self.structure.show_item(self.items.current_item_id())
 
     # ---- вигляд ----
 
@@ -242,11 +180,3 @@ class MainWindow(QMainWindow):
 
     def _users(self) -> None:
         UsersDialog(self.session, self).exec()
-
-    def _change_password(self) -> None:
-        dialog = PasswordDialog(parent=self)
-        if dialog.exec():
-            ok, _ = guarded(self, lambda: self.session.services.auth.set_password(
-                self.session.user, self.session.user.id, dialog.password()))
-            if ok:
-                self.status_label.setText("Пароль змінено")

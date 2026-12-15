@@ -9,7 +9,7 @@ from toolspec.models import format_money, parse_money
 def test_config_created_with_relative_paths(tmp_path):
     cfg = load_config(tmp_path)
     assert (tmp_path / "toolspec.json").exists()
-    assert cfg.database_url == "sqlite:///" + (tmp_path / "data" / "toolspec.db").resolve().as_posix()
+    assert cfg.database_url == ""  # спільну базу людина вказує при першому запуску
     assert cfg.files_dir == (tmp_path / "data" / "files").resolve()
 
 
