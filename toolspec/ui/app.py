@@ -140,7 +140,8 @@ def run(base_dir: Path) -> int:
             # files_dir потрібен лише щоб перенести в базу фото, збережені версією 1.
             services = build_services(url, config.files_dir, files_root=config.files_root)
         except GoogleAuthError as exc:
-            # Найчастіше: адміністратор ще не відкрив доступ до файлу налаштувань.
+            # Немає доступу до файлу налаштувань, вимкнено Drive API в Google Cloud
+            # або не дано дозволу на Диск; текст з кодом Google дає GoogleAuth.download.
             QMessageBox.warning(None, "ToolSpec", str(exc))
             return 1
         except (DatabaseError, UnicodeDecodeError) as exc:

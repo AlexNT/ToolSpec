@@ -21,7 +21,10 @@ Internal: увійти можуть лише акаунти Workspace taf-ua.com
 
 Налаштування організації лежать у resources/google_client.json (клієнт
 OAuth, завантажений з Google Cloud) і resources/organization.json (домен і
-id файлу підключення на Диску). Обидва файли не в git, лише в exe.
+id файлу підключення на Диску). Обидва лежать у git і вбудовуються в exe.
+
+Для читання Диска в проєкті Google Cloud має бути увімкнено Google Drive
+API; інакше Google відповідає 403 accessNotConfigured навіть власнику файлу.
 
 Мережа йде через HttpTransport, щоб тести могли підставити свою.
 """
@@ -272,15 +275,86 @@ class GoogleAuth:
         secret_store.forget_secret(self.data_dir, TOKEN_FILE)
 
     def download(self, identity: GoogleIdentity, file_id: str) -> bytes:
-        """Вміст файлу з Диска за правами людини. GoogleAuthError, якщо доступу немає."""
+        """Вміст файлу з Диска за правами людини.
+
+        Помилки: GoogleAuthError з поясненням, що саме відповів Google (див.
+        drive_error_message). Якщо токену бракує дозволу на Диск, збережений
+        вхід забувається, щоб наступний запуск знову спитав згоду.
+        """
         url = DRIVE_FILE_URL.format(file_id=urllib.parse.quote(file_id))
         url += "?alt=media&supportsAllDrives=true"
         status, body = self.http.get(url, identity.access_token)
-        if status in (403, 404):
-            raise GoogleAuthError(
-                "Немає доступу до файлу налаштувань ToolSpec на Google Диску. Попросіть"
-                " адміністратора відкрити вам доступ і спробуйте ще раз."
-            )
-        if status != 200:
-            raise GoogleAuthError(f"Google Диск не віддав файл налаштувань (код {status})")
-        return body
+        if status == 200:
+            return body
+        reason, _text, _link = parse_google_error(body)
+        if reason in _SCOPE_REASONS:
+            secret_store.forget_secret(self.data_dir, TOKEN_FILE)
+        raise GoogleAuthError(drive_error_message(status, body, identity.email, file_id))
+
+
+# Причини (поле reason у відповіді Google), за якими розрізняємо помилки Диска.
+# Google кладе причину у два місця: errors[].reason (старий формат Drive v3)
+# і details[].reason з ErrorInfo (новий формат), тому перелічено обидва варіанти.
+_API_DISABLED_REASONS = {"accessNotConfigured", "SERVICE_DISABLED"}
+_SCOPE_REASONS = {"insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}
+_NOT_FOUND_REASONS = {"notFound"}
+
+
+def parse_google_error(body: bytes) -> tuple[str, str, str]:
+    """Розбирає JSON помилки Google API: (причина, текст, посилання на увімкнення API).
+
+    Порожні рядки, якщо тіло не JSON або поля немає. Секретів у такій
+    відповіді немає: Google повертає лише опис помилки і номер проєкту.
+    """
+    try:
+        error = json.loads(body or b"{}").get("error", {})
+    except (ValueError, AttributeError):
+        return "", "", ""
+    if not isinstance(error, dict):
+        return "", "", ""
+    reason, link = "", ""
+    for detail in error.get("details") or []:
+        if isinstance(detail, dict) and detail.get("reason"):
+            reason = reason or str(detail["reason"])
+            link = link or str((detail.get("metadata") or {}).get("activationUrl", ""))
+    for item in error.get("errors") or []:
+        # errors[].reason точніший для Диска (notFound, insufficientPermissions),
+        # тому має перевагу над загальним SERVICE_DISABLED/PERMISSION_DENIED.
+        if isinstance(item, dict) and item.get("reason"):
+            reason = str(item["reason"])
+            break
+    return reason, str(error.get("message", "")), link
+
+
+def drive_error_message(status: int, body: bytes, email: str, file_id: str) -> str:
+    """Текст для людини про невдале читання файлу налаштувань з Диска.
+
+    Завжди закінчується рядком з кодом відповіді, причиною, id файлу і
+    поштою, щоб з копії повідомлення було видно, що саме сталося.
+    """
+    reason, text, link = parse_google_error(body)
+    if reason in _API_DISABLED_REASONS:
+        head = ("У проєкті Google Cloud, через який ToolSpec входить, вимкнено Google Drive"
+                " API, тому програма не може прочитати жоден файл з Диска, навіть власний."
+                " Адміністратору: відкрити " + (link or "console.cloud.google.com, APIs & Services")
+                + ", натиснути Enable і за кілька хвилин запустити ToolSpec знову.")
+    elif reason in _SCOPE_REASONS:
+        head = ("Під час входу Google не дав програмі дозволу читати Диск (галочка «Перегляд"
+                " файлів Google Диска» на сторінці згоди). Запустіть ToolSpec ще раз, увійдіть"
+                " і залиште цю галочку.")
+    elif status == 404 or reason in _NOT_FOUND_REASONS:
+        head = (f"Файл налаштувань ToolSpec не знайдено на Google Диску для {email}: або"
+                " адміністратор ще не відкрив вам доступ, або файл видалено чи замінено"
+                " новим (тоді в програмі старий id файлу).")
+    elif status == 403:
+        head = ("Немає доступу до файлу налаштувань ToolSpec на Google Диску. Попросіть"
+                " адміністратора відкрити вам доступ і спробуйте ще раз.")
+    else:
+        head = "Google Диск не віддав файл налаштувань."
+    details = f"Код відповіді Google: {status}"
+    if reason:
+        details += f", причина: {reason}"
+    details += f". Файл: {file_id}, акаунт: {email}."
+    if text and reason not in _API_DISABLED_REASONS:
+        details += f"\nGoogle: {text[:300]}"
+    return head + "\n\n" + details

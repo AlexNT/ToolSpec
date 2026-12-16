@@ -17,6 +17,7 @@ def _to_user(row: dict) -> User:
         is_active=bool(row["is_active"]),
         email=row.get("email") or "",
         pending=bool(row.get("pending") or 0),
+        last_login_at=row.get("last_login_at") or "",
     )
 
 
@@ -56,6 +57,12 @@ class UsersRepo:
     def get_by_email(self, email: str) -> User | None:
         row = self.db.query_one("SELECT * FROM users WHERE email = ?", (email,))
         return _to_user(row) if row else None
+
+    def touch_last_login(self, user_id: int) -> None:
+        """Записує поточний час як останній успішний вхід."""
+        self.db.execute(
+            "UPDATE users SET last_login_at = ? WHERE id = ?", (now_iso(), user_id)
+        )
 
     def set_email(self, user_id: int, email: str) -> None:
         self.db.execute("UPDATE users SET email = ? WHERE id = ?", (email, user_id))

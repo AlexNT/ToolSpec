@@ -151,3 +151,22 @@ def test_migration_v9_marks_existing_lines_for_accounting(tmp_path):
     assert repos.db.query_one("SELECT version FROM schema_info")["version"] == SCHEMA_VERSION
     assert repos.spec.list_lines(1)[0].to_accounting is True
     repos.db.close()
+
+
+def test_migration_v10_adds_empty_last_login(tmp_path):
+    """Наявні користувачі після v10 мають порожню дату входу, решта полів на місці."""
+    url = f"sqlite:///{(tmp_path / 'v9.db').as_posix()}"
+    repos = open_database(url)
+    db = repos.db
+    db.execute("ALTER TABLE users DROP COLUMN last_login_at")
+    db.execute("UPDATE schema_info SET version = 9")
+    db.execute("INSERT INTO users (login, full_name, password_hash, role, created_at, email)"
+               " VALUES ('a@taf-ua.com', 'А', '', 'admin', 'x', 'a@taf-ua.com')")
+    db.close()
+    repos = open_database(url)
+    assert repos.db.query_one("SELECT version FROM schema_info")["version"] == SCHEMA_VERSION
+    user = repos.users.get_by_email("a@taf-ua.com")
+    assert user.last_login_at == "" and user.full_name == "А" and user.role == "admin"
+    repos.users.touch_last_login(user.id)
+    assert repos.users.get(user.id).last_login_at != ""
+    repos.db.close()

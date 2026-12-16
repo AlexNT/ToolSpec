@@ -63,7 +63,7 @@ import re
 
 from .database import POSTGRES, Database, DatabaseError
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -125,6 +125,10 @@ _MIGRATIONS = {
     # v9: прапорець «переносити рядок специфікації у звіт для бухгалтерії».
     # Наявні рядки отримують 1: усе, що вже записано, за замовчуванням іде у звіт.
     9: ["ALTER TABLE spec_lines ADD COLUMN to_accounting INTEGER NOT NULL DEFAULT 1"],
+    # v10: час останнього успішного входу (ISO 8601 в UTC, як усі мітки часу).
+    # Порожній рядок означає «після оновлення ще не входив»: коли саме люди
+    # входили раніше, ніде не записано, тож вигадувати дату не будемо.
+    10: ["ALTER TABLE users ADD COLUMN last_login_at VARCHAR(32) NOT NULL DEFAULT ''"],
 }
 
 _TABLES = [
@@ -143,7 +147,8 @@ _TABLES = [
         is_active INTEGER NOT NULL DEFAULT 1,
         created_at VARCHAR(32) NOT NULL,
         email VARCHAR(254) NOT NULL DEFAULT '',
-        pending INTEGER NOT NULL DEFAULT 0
+        pending INTEGER NOT NULL DEFAULT 0,
+        last_login_at VARCHAR(32) NOT NULL DEFAULT ''
     )
     """,
     """

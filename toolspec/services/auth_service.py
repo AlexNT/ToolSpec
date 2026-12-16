@@ -85,6 +85,8 @@ class AuthService:
         Невідома пошта: створюється запит (pending, вимкнений, роль «Перегляд»)
         і кидається AuthError з поясненням, що треба дочекатись адміністратора.
         Повторний вхід до схвалення дає те саме пояснення, без нового запису.
+        Успішний вхід записує час (users.last_login_at); відмова його не чіпає,
+        бо людина в програму не потрапила.
         """
         email = _check_email(email)
         if not email:
@@ -95,6 +97,7 @@ class AuthService:
             # схвалювати запити не було б кому.
             user_id = self.repos.users.add_pending(email, full_name.strip(), ROLE_ADMIN)
             self.repos.users.update(user_id, full_name.strip(), ROLE_ADMIN, True)
+            self.repos.users.touch_last_login(user_id)
             return self.repos.users.get(user_id)
         if user is None:
             self.repos.users.add_pending(email, full_name.strip(), ROLE_VIEWER)
@@ -106,7 +109,8 @@ class AuthService:
             raise AuthError(f"Запит на доступ для {email} ще не схвалено адміністратором.")
         if not user.is_active:
             raise AuthError("Обліковий запис вимкнений")
-        return user
+        self.repos.users.touch_last_login(user.id)
+        return self.repos.users.get(user.id)
 
     def add_user_by_email(self, actor: User, email: str, full_name: str, role: str) -> User:
         """Адміністратор заздалегідь додає людину за поштою: вона одразу зможе увійти."""

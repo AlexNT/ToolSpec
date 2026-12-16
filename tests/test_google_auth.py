@@ -23,8 +23,9 @@ ORG = OrgSettings(client_id="cid", client_secret="csecret", auth_uri="https://au
 class FakeGoogle:
     """Відповідає як Google: токени, userinfo, файл Диска."""
 
-    def __init__(self, email="ivan@taf-ua.com", verified=True, file_status=200):
+    def __init__(self, email="ivan@taf-ua.com", verified=True, file_status=200, file_error=b""):
         self.email, self.verified, self.file_status = email, verified, file_status
+        self.file_error = file_error  # тіло відповіді Google, коли file_status не 200
         self.posts = []
         self.revoked = False
 
@@ -41,7 +42,9 @@ class FakeGoogle:
             return 200, json.dumps({"email": self.email, "email_verified": self.verified,
                                     "name": "Іван Петренко"}).encode()
         if url.startswith(DRIVE_FILE_URL.format(file_id="FILE1")):
-            return self.file_status, b'{"database_url": "postgresql://a:b@h/db"}'
+            if self.file_status != 200:
+                return self.file_status, self.file_error
+            return 200, b'{"database_url": "postgresql://a:b@h/db"}'
         return 404, b""
 
 
@@ -95,9 +98,52 @@ def test_drive_download_and_no_access(tmp_path):
     auth = _auth(tmp_path, FakeGoogle(), [])
     identity = auth.sign_in()
     assert b"postgresql://" in auth.download(identity, "FILE1")
-    denied = _auth(tmp_path, FakeGoogle(file_status=404), [])
-    with pytest.raises(GoogleAuthError, match="Немає доступу"):
+    denied = _auth(tmp_path, FakeGoogle(file_status=404, file_error=_google_error(
+        404, "notFound", "File not found: FILE1.")), [])
+    with pytest.raises(GoogleAuthError, match="не знайдено") as info:
         denied.download(denied.sign_in(), "FILE1")
+    text = str(info.value)
+    assert "Код відповіді Google: 404, причина: notFound" in text
+    assert "FILE1" in text and "ivan@taf-ua.com" in text
+
+
+def _google_error(code, reason, message, details=()):
+    """Тіло помилки у форматі Google API (як відповідає Drive v3)."""
+    return json.dumps({"error": {"code": code, "message": message, "errors": [
+        {"message": message, "domain": "global", "reason": reason}],
+        "details": list(details)}}).encode()
+
+
+def test_drive_api_disabled_explained(tmp_path):
+    """Так було 16.12.2026: Drive API не увімкнено, 403 навіть власнику файлу."""
+    link = "https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=1"
+    body = _google_error(403, "accessNotConfigured", "Google Drive API has not been used",
+                         [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                           "reason": "SERVICE_DISABLED", "metadata": {"activationUrl": link}}])
+    auth = _auth(tmp_path, FakeGoogle(file_status=403, file_error=body), [])
+    with pytest.raises(GoogleAuthError, match="Drive API") as info:
+        auth.download(auth.sign_in(), "FILE1")
+    assert link in str(info.value) and "accessNotConfigured" in str(info.value)
+    assert (tmp_path / "google_token.dpapi").exists()  # вхід лишається, справа не в токені
+
+
+def test_drive_scope_missing_forgets_token(tmp_path):
+    body = _google_error(403, "insufficientPermissions", "Insufficient Permission")
+    auth = _auth(tmp_path, FakeGoogle(file_status=403, file_error=body), [])
+    identity = auth.sign_in()
+    with pytest.raises(GoogleAuthError, match="галочк"):
+        auth.download(identity, "FILE1")
+    # Без збереженого токена наступний запуск знову покаже сторінку згоди.
+    assert not (tmp_path / "google_token.dpapi").exists()
+
+
+def test_drive_error_not_json(tmp_path):
+    auth = _auth(tmp_path, FakeGoogle(file_status=500, file_error=b"<html>oops"), [])
+    with pytest.raises(GoogleAuthError, match="Код відповіді Google: 500. Файл: FILE1"):
+        auth.download(auth.sign_in(), "FILE1")
+    auth = _auth(tmp_path, FakeGoogle(file_status=403, file_error=b""), [])
+    with pytest.raises(GoogleAuthError, match="Немає доступу"):
+        auth.download(auth.sign_in(), "FILE1")
 
 
 def test_loopback_receives_code():
@@ -171,3 +217,38 @@ def test_admin_adds_user_by_email(services, admin):
     assert services.auth.login_google("olya@taf-ua.com", "").id == user.id
     with pytest.raises(AuthError, match="уже є"):
         services.auth.add_user_by_email(admin, "olya@taf-ua.com", "", "viewer")
+
+
+# ---- дата останнього входу ----
+
+def test_successful_login_records_last_login(services, admin):
+    """Кожен успішний вхід оновлює last_login_at, і час видно у списку користувачів."""
+    auth = services.auth
+    user = auth.add_user_by_email(admin, "olya@taf-ua.com", "Оля", "viewer")
+    assert user.last_login_at == ""  # додана адміністратором, ще не входила
+    first = auth.login_google("olya@taf-ua.com", "").last_login_at
+    assert first.endswith("+00:00")  # UTC, як усі мітки часу в базі
+    # Наступний вхід переписує час; підставляємо старе значення, щоб не чекати секунду.
+    services.repos.db.execute(
+        "UPDATE users SET last_login_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (user.id,))
+    assert auth.login_google("olya@taf-ua.com", "").last_login_at > "2026-01-01T00:00:00+00:00"
+    listed = {u.id: u for u in auth.list_users(admin)}[user.id]
+    assert listed.last_login_at.endswith("+00:00")
+
+
+def test_first_admin_login_records_last_login(services):
+    assert services.auth.login_google("boss@taf-ua.com", "Бос").last_login_at != ""
+
+
+def test_refused_login_does_not_record_last_login(services, admin):
+    """Запит, що чекає схвалення, і вимкнений запис не отримують дати входу."""
+    auth = services.auth
+    with pytest.raises(AuthError):
+        auth.login_google("ivan@taf-ua.com", "Іван")
+    off = auth.add_user_by_email(admin, "off@taf-ua.com", "Вимкнений", "viewer")
+    auth.update_user(admin, off.id, "Вимкнений", "viewer", False)
+    with pytest.raises(AuthError, match="вимкнений"):
+        auth.login_google("off@taf-ua.com", "")
+    users = {u.email: u for u in auth.list_users(admin)}
+    assert users["ivan@taf-ua.com"].last_login_at == ""
+    assert users["off@taf-ua.com"].last_login_at == ""

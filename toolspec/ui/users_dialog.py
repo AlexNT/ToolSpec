@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QLineEdit,
@@ -23,6 +25,20 @@ def user_state(user: User) -> str:
     if user.pending:
         return "очікує схвалення"
     return "активний" if user.is_active else "вимкнений"
+
+
+def last_login_text(iso: str) -> str:
+    """Час останнього входу в місцевому часі ПК; у базі він в UTC.
+
+    Порожній рядок буває в тих, хто не входив після появи цієї колонки
+    (міграція v10), і в тих, кого адміністратор додав, а вони ще не заходили.
+    """
+    if not iso:
+        return "не входив"
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return iso  # незнайомий формат показуємо як є, ніж ховати
 
 
 class UserEditDialog(_FormDialog):
@@ -49,8 +65,8 @@ class UsersDialog(QDialog):
         self.session = session
         self.setWindowTitle("Користувачі")
         self.users: list[User] = []
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Пошта", "Ім'я", "Роль", "Стан"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Пошта", "Ім'я", "Роль", "Стан", "Останній вхід"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         add_btn = QPushButton("Додати")
@@ -68,7 +84,7 @@ class UsersDialog(QDialog):
         edit_btn.clicked.connect(self._edit)
         close_btn.clicked.connect(self.accept)
         self.table.doubleClicked.connect(self._edit)
-        self.resize(640, 360)
+        self.resize(760, 360)
         self._fill()
 
     def _fill(self) -> None:
@@ -79,7 +95,7 @@ class UsersDialog(QDialog):
         for row, user in enumerate(self.users):
             for col, text in enumerate((
                 user.email or f"({user.login}, без пошти)", user.full_name,
-                ROLE_LABELS[user.role], user_state(user),
+                ROLE_LABELS[user.role], user_state(user), last_login_text(user.last_login_at),
             )):
                 cell = QTableWidgetItem(text)
                 cell.setData(Qt.ItemDataRole.UserRole, user.id)

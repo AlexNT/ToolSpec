@@ -54,6 +54,7 @@ class User:
     is_active: bool
     email: str = ""        # пошта Google-акаунта, порожня для входу лише паролем
     pending: bool = False  # чекає схвалення адміністратором після першого входу через Google
+    last_login_at: str = ""  # останній успішний вхід, ISO 8601 в UTC; порожньо, якщо ще не входив
 
 
 @dataclass

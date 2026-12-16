@@ -70,6 +70,17 @@ def test_dialogs_build(qapp, services, admin):
     # Запит угорі, зі станом «очікує схвалення».
     assert dialog.table.item(0, 0).text() == "new@taf-ua.com"
     assert dialog.table.item(0, 3).text() == "очікує схвалення"
+    assert dialog.table.horizontalHeaderItem(4).text() == "Останній вхід"
+    assert dialog.table.item(0, 4).text() == "не входив"
+
+
+def test_last_login_text():
+    from toolspec.ui.users_dialog import last_login_text
+
+    assert last_login_text("") == "не входив"
+    # Формат «рік-місяць-день година:хвилина», година залежить від поясу ПК.
+    assert last_login_text("2026-12-16T12:00:00+00:00").startswith("2026-12-16 ")
+    assert last_login_text("сміття") == "сміття"
 
 
 def test_main_window_opens_maximized(qapp, services, admin):
