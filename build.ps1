@@ -6,6 +6,15 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
+# Файли входу Google не лежать у git, на кожному ПК їх треба покласти в
+# resources\ руками. Без них exe не запуститься ніде, тому зупиняємось одразу,
+# ще до тестів. Усередині exe вони потім читаються з розпакованої папки.
+foreach ($name in "google_client.json", "organization.json") {
+    if (-not (Test-Path "resources\$name" -PathType Leaf)) {
+        throw "Немає resources\$name (налаштування входу Google). Скопіюйте його з ПК, де збірка працює."
+    }
+}
+
 python -m compileall -q main.py toolspec tests
 if ($LASTEXITCODE -ne 0) { throw "Помилка компіляції" }
 
@@ -14,5 +23,9 @@ if ($LASTEXITCODE -ne 0) { throw "Тести не пройшли, exe не зі�
 
 python -m PyInstaller --noconfirm --clean --log-level WARN ToolSpec.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller завершився з помилкою" }
+
+# Контроль готового exe: файли входу мають бути всередині, а не поруч.
+python tools\check_exe_resources.py dist\ToolSpec.exe
+if ($LASTEXITCODE -ne 0) { throw "У зібраному exe немає файлів входу Google" }
 
 Write-Host "Готово: $PSScriptRoot\dist\ToolSpec.exe"

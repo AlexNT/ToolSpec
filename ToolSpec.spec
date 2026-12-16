@@ -8,11 +8,17 @@
 
 from pathlib import Path
 
-# Файли входу Google (не в git, див. .gitignore). Без них exe збереться,
-# але при старті скаже, що налаштувань входу немає.
-_google_files = [(f"resources/{name}", "resources")
-                 for name in ("google_client.json", "organization.json")
-                 if Path("resources", name).is_file()]
+# Файли входу Google (не в git, див. .gitignore). Вони вбудовуються в exe
+# і при старті читаються з sys._MEIPASS, тож поруч з exe нічого класти не
+# треба. Без них збірка зупиняється: раніше exe мовчки збирався без входу
+# (на ПК, де цих файлів немає), а помилку видно було лише після перенесення.
+_GOOGLE_NAMES = ("google_client.json", "organization.json")
+_missing = [name for name in _GOOGLE_NAMES if not Path("resources", name).is_file()]
+if _missing:
+    raise SystemExit("Немає файлів входу Google: " + ", ".join(
+        f"resources/{name}" for name in _missing)
+        + ". Скопіюйте їх з ПК, де збірка працює, і зберіть знову.")
+_google_files = [(f"resources/{name}", "resources") for name in _GOOGLE_NAMES]
 
 a = Analysis(
     ["main.py"],
