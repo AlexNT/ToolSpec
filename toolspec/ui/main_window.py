@@ -13,14 +13,18 @@ from typing import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QSplitter, QToolBar
+from PySide6.QtWidgets import (
+    QApplication, QLabel, QMainWindow, QSizePolicy, QSplitter, QToolBar, QWidget,
+)
 
 from ..models import ROLE_LABELS
 from ..services.permissions import can_manage_users
 from .common import Session, confirm, guarded
 from .dialogs import ItemDialog
 from .folders_panel import FolderPickDialog, FoldersPanel
+from .icons import make_icon
 from .items_panel import ItemsPanel
+from .resources import department_name
 from .item_card import ItemCard
 from .theme import DARK, LIGHT, apply_theme, normalize
 from .users_dialog import UsersDialog
@@ -29,17 +33,26 @@ from .users_dialog import UsersDialog
 class MainWindow(QMainWindow):
     """theme: поточна тема (light/dark); on_theme_changed(назва) викликається
     при перемиканні, щоб app.py зберіг вибір у toolspec.json. Вікно саме не
-    знає, де лежить конфігурація."""
+    знає, де лежить конфігурація.
+
+    department: назва відділу для заголовка і напису праворуч на панелі дій.
+    None означає взяти її з resources/organization.json (department_name);
+    тести передають рядок явно.
+    """
 
     def __init__(self, session: Session, theme: str = LIGHT,
-                 on_theme_changed: Callable[[str], None] | None = None):
+                 on_theme_changed: Callable[[str], None] | None = None,
+                 department: str | None = None):
         super().__init__()
         self.session = session
         self.theme = normalize(theme)
         self.on_theme_changed = on_theme_changed
+        self.department = department_name() if department is None else department.strip()
         user = session.user
+        # Розділювач «·», а не тире: тире в текстах інтерфейсу не ставимо.
+        prefix = f"ToolSpec · {self.department}" if self.department else "ToolSpec"
         self.setWindowTitle(
-            f"ToolSpec: {user.full_name or user.login} ({ROLE_LABELS[user.role]})"
+            f"{prefix}: {user.full_name or user.login} ({ROLE_LABELS[user.role]})"
         )
 
         self.folders = FoldersPanel(session)
@@ -69,26 +82,70 @@ class MainWindow(QMainWindow):
         self.addToolBar(bar)
         edit = self.session.can_edit
 
-        def add(text: str, slot, visible: bool = True) -> QAction:
+        # Текст лишається поруч з іконкою: панель знайома користувачам саме
+        # за підписами, а іконки лише допомагають швидше знайти кнопку.
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        # Назва іконки для кожної дії; _apply_icons перемальовує їх за темою.
+        self._action_icons: dict[QAction, str] = {}
+
+        def add(text: str, slot, icon: str, visible: bool = True) -> QAction:
             action = QAction(text, self)
             action.triggered.connect(slot)
             action.setVisible(visible)
             bar.addAction(action)
+            self._action_icons[action] = icon
             return action
 
-        self.new_item_action = add("Новий виріб", self._new_item, edit)
-        self.edit_item_action = add("Змінити виріб", self._edit_item, edit)
-        self.delete_item_action = add("Видалити виріб", self._delete_item, edit)
-        self.move_item_action = add("Перемістити в каталог", self._move_item, edit)
+        self.new_item_action = add("Новий виріб", self._new_item, "new", edit)
+        self.edit_item_action = add("Змінити виріб", self._edit_item, "edit", edit)
+        self.delete_item_action = add("Видалити виріб", self._delete_item, "delete", edit)
+        self.move_item_action = add("Перемістити в каталог", self._move_item, "move", edit)
         bar.addSeparator()
         # Замок редагування ставить і знімає лише адміністратор.
-        self.lock_action = add("Закрити редагування", self._toggle_lock,
+        self.lock_action = add("Закрити редагування", self._toggle_lock, "lock",
                                can_manage_users(self.session.user))
-        add("Користувачі", self._users, can_manage_users(self.session.user))
+        self.users_action = add("Користувачі", self._users, "users",
+                                can_manage_users(self.session.user))
         bar.addSeparator()
-        self.dark_action = add("Темна тема", self._toggle_theme)
+        self.dark_action = add("Темна тема", self._toggle_theme, "theme")
         self.dark_action.setCheckable(True)
         self.dark_action.setChecked(self.theme == DARK)
+        self._add_department_label(bar)
+        self._apply_icons()
+
+    def _add_department_label(self, bar: QToolBar) -> None:
+        """Назва відділу праворуч на панелі дій, щоб її було видно постійно.
+
+        Розпірка з Expanding відсуває напис до правого краю. Колір не
+        задається: QLabel бере WindowText з палітри, тож напис читається і в
+        світлій, і в темній темі. Змінюється лише шрифт (жирний, на 3 пункти
+        більший), бо шрифт від теми не залежить.
+        """
+        self.department_label = QLabel(self.department)
+        self.department_label.setObjectName("departmentLabel")
+        if not self.department:
+            return
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        bar.addWidget(spacer)
+        font = self.department_label.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() + 3)
+        self.department_label.setFont(font)
+        # Відступ справа, щоб напис не прилипав до краю вікна.
+        self.department_label.setContentsMargins(8, 0, 12, 0)
+        bar.addWidget(self.department_label)
+
+    def _apply_icons(self) -> None:
+        """Малює іконки панелі кольорами поточної палітри програми.
+
+        Викликається при побудові вікна і після перемикання теми: QIcon
+        зберігає готові пікселі, тож старі іконки лишились би кольору
+        попередньої теми (темні на темному тлі).
+        """
+        palette = QApplication.instance().palette()
+        for action, name in self._action_icons.items():
+            action.setIcon(make_icon(name, palette))
 
     # ---- реакція на вибір ----
 
@@ -101,6 +158,10 @@ class MainWindow(QMainWindow):
         if item_id:
             locked = self.session.services.catalog.get_item(item_id).edit_locked
             self.lock_action.setText("Відкрити редагування" if locked else "Закрити редагування")
+            # Іконка показує дію кнопки, як і текст: відкритий замок для «Відкрити».
+            self._action_icons[self.lock_action] = "unlock" if locked else "lock"
+            self.lock_action.setIcon(make_icon(self._action_icons[self.lock_action],
+                                               QApplication.instance().palette()))
 
     def _show_in_card(self, item_id: int) -> None:
         """Картка показує виріб, вибраний у таблиці."""
@@ -163,6 +224,7 @@ class MainWindow(QMainWindow):
     def _toggle_theme(self, checked: bool) -> None:
         app = QApplication.instance()
         self.theme = apply_theme(app, DARK if checked else LIGHT)
+        self._apply_icons()
         if self.on_theme_changed is not None:
             self.on_theme_changed(self.theme)
 

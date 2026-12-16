@@ -7,6 +7,8 @@
    власника бази) або файл налаштувань з Google Диска за правами людини,
    зашифрований фразою (services/shared_connection.py). Фраза питається
    один раз і зберігається в DPAPI.
+   Папка фото і відео: та, де лежить цей файл, у локальному Google Диску
+   (services/drive_folder.py), або вказана вручну в toolspec.json.
 3. База і користувач за поштою Google (AuthService.login_google). Невідома
    пошта стає запитом на доступ, який схвалює адміністратор.
 Будь-яка проблема з базою показує вікно «База даних» з поясненням.
@@ -23,6 +25,7 @@ from ..config import load_config, save_database_url, save_files_root, save_theme
 from ..services import build_services
 from ..services.auth_service import AuthError
 from ..services.db_setup import DatabaseError, is_postgres_url
+from ..services.drive_folder import locate_files_root
 from ..services.google_auth import GoogleAuth, GoogleAuthError, load_org_settings
 from ..services.secret_store import forget_passphrase, load_passphrase, save_passphrase
 from ..services.shared_connection import PassphraseRequired, parse_shared_text
@@ -127,6 +130,7 @@ def run(base_dir: Path) -> int:
             identity = dialog.identity
 
         try:
+            text = None
             if is_postgres_url(config.database_url):
                 url = config.database_url
             else:
@@ -137,8 +141,12 @@ def run(base_dir: Path) -> int:
                     url = ask_passphrase(base_dir, text, exc)
                     if url is None:
                         return 0
+            # Фото і відео лежать у тій самій папці на Диску, що й файл
+            # налаштувань; шукаємо її локальну копію (services/drive_folder.py).
+            # Не знайдено: None, і вкладки фото й відео пояснять, що робити.
+            files_root = locate_files_root(config.files_root, text)
             # files_dir потрібен лише щоб перенести в базу фото, збережені версією 1.
-            services = build_services(url, config.files_dir, files_root=config.files_root)
+            services = build_services(url, config.files_dir, files_root=files_root)
         except GoogleAuthError as exc:
             # Немає доступу до файлу налаштувань, вимкнено Drive API в Google Cloud
             # або не дано дозволу на Диск; текст з кодом Google дає GoogleAuth.download.

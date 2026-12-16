@@ -70,3 +70,27 @@ def test_user_changes_own_password_only(services, admin, designer, viewer):
         services.auth.set_password(designer, viewer.id, "hacked1")
     services.auth.set_password(admin, viewer.id, "reset12")
     assert services.auth.login("olya", "reset12")
+
+
+def test_admin_cannot_be_deactivated(services, admin, viewer):
+    # Другий адміністратор, щоб не спрацювала перевірка «останній адміністратор».
+    services.auth.update_user(admin, viewer.id, viewer.full_name, ROLE_ADMIN, True)
+    with pytest.raises(AuthError):
+        services.auth.update_user(admin, viewer.id, viewer.full_name, ROLE_ADMIN, False)
+    assert services.repos.users.get(viewer.id).is_active
+
+
+def test_repo_keeps_admin_active(services, admin, viewer):
+    # Прямий виклик репозиторію в обхід сервісу теж не вимикає адміністратора.
+    services.repos.users.update(viewer.id, viewer.full_name, ROLE_ADMIN, False)
+    assert services.repos.users.get(viewer.id).is_active
+    # Звичайну роль вимкнути можна, як і раніше.
+    services.repos.users.update(viewer.id, viewer.full_name, ROLE_VIEWER, False)
+    assert not services.repos.users.get(viewer.id).is_active
+
+
+def test_demoted_admin_can_be_deactivated(services, admin, viewer):
+    services.auth.update_user(admin, viewer.id, viewer.full_name, ROLE_ADMIN, True)
+    services.auth.update_user(admin, viewer.id, viewer.full_name, ROLE_VIEWER, False)
+    user = services.repos.users.get(viewer.id)
+    assert user.role == ROLE_VIEWER and not user.is_active

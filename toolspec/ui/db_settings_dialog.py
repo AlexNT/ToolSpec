@@ -1,9 +1,11 @@
 """Вікно «База даних»: папка ToolSpec на Google Диску для фото і відео і, для
 адміністратора, власний рядок підключення до бази PostgreSQL (Neon).
 
-Звичайному користувачу досить папки: підключення до бази програма бере з
-файлу налаштувань на Google Диску після входу через Google (app.py,
-services/shared_connection.py). Поле рядка і кнопка «Оновити доступ
+Звичайному користувачу тут нічого задавати не треба: підключення до бази
+програма бере з файлу налаштувань на Google Диску після входу через Google
+(app.py, services/shared_connection.py), а папку фото і відео знаходить сама
+там, де лежить цей файл (services/drive_folder.py). Поле папки лише
+перекриває знайдене, якщо пошук не впорався. Поле рядка і кнопка «Оновити доступ
 клієнтів» потрібні лише адміністратору з підключенням власника бази.
 
 Відкривається з вікна входу кнопкою «База даних...» і саме, коли базу не
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from ..services import db_setup
 from ..services.db_setup import is_postgres_url
+from ..services.drive_folder import locate_files_root
 from ..services.shared_connection import PassphraseRequired, resolve_database_url
 from .passphrase_dialog import ClientAccessDialog, PassphraseDialog
 
@@ -37,13 +40,19 @@ class DbSettingsDialog(QDialog):
     """
 
     def __init__(self, current_url: str, error: str = "", parent=None,
-                 files_root: Path | None = None, passphrase: str | None = None):
+                 files_root: Path | None = None, passphrase: str | None = None,
+                 find_root=None):
         super().__init__(parent)
         self.passphrase = passphrase
         self.setWindowTitle("ToolSpec: база даних")
         self.setMinimumWidth(620)
         self.database_url = current_url
         self.files_root = files_root
+        # Пошук папки на дисках; параметр для тестів, щоб не перебирати
+        # справжні диски. Результат запам'ятовується в _found.
+        self._find_root = find_root or (lambda: locate_files_root(None))
+        self._found: Path | None = None
+        self._searched = False
 
         self.url_edit = QLineEdit(current_url if is_postgres_url(current_url) else "")
         self.url_edit.setPlaceholderText("Порожньо: підключення з папки на Диску")
@@ -56,7 +65,12 @@ class DbSettingsDialog(QDialog):
         check_button.clicked.connect(self._check)
 
         self.root_edit = QLineEdit(str(files_root) if files_root else "")
-        self.root_edit.setPlaceholderText("Папка ToolSpec на Google Диску")
+        if files_root is None:
+            found = self._found_root()
+            self.root_edit.setPlaceholderText(
+                f"Знайдено автоматично: {found}" if found
+                else "Не знайдено в Google Диску цього комп'ютера, вкажіть вручну"
+            )
         browse = QPushButton("Огляд...")
         browse.clicked.connect(self._browse_root)
 
@@ -76,9 +90,10 @@ class DbSettingsDialog(QDialog):
         form.addRow("", self.access_button)
 
         hint = QLabel(
-            "Вкажіть папку ToolSpec на Google Диску, доступ до якої дав адміністратор:"
-            " там фото і відео. Підключення до бази програма бере сама після входу через"
-            " Google. Поле власного підключення лишайте порожнім, воно для адміністратора (рядок власника бази з консолі"
+            "Папку ToolSpec з фото і відео програма шукає сама в Google Диску цього"
+            " комп'ютера (там, де лежить _налаштування\\підключення.json); поле папки"
+            " заповнюйте, лише якщо пошук її не знайшов. Підключення до бази програма"
+            " бере сама після входу через Google. Поле власного підключення лишайте порожнім, воно для адміністратора (рядок власника бази з консолі"
             " Neon, зберігається лише в %APPDATA%\\ToolSpec\\toolspec.json цього комп'ютера)."
         )
         hint.setWordWrap(True)
@@ -121,6 +136,17 @@ class DbSettingsDialog(QDialog):
             raise ValueError(text)
         return folder
 
+    def _found_root(self) -> Path | None:
+        """Папка, знайдена автоматично (шукається один раз на вікно)."""
+        if not self._searched:
+            self._found = self._find_root()
+            self._searched = True
+        return self._found
+
+    def _root_or_found(self) -> Path | None:
+        """Папка з поля, а якщо воно порожнє, знайдена автоматично. ValueError як у _root."""
+        return self._root() or self._found_root()
+
     def _own_url(self) -> str | None:
         """Власний рядок: "" якщо поле порожнє, None (з попередженням) якщо він не той."""
         url = self.url_edit.text().strip()
@@ -141,7 +167,7 @@ class DbSettingsDialog(QDialog):
         if own is None:
             return None
         try:
-            root = self._root()
+            root = self._root_or_found()
         except ValueError:
             return None
         while True:
@@ -165,7 +191,7 @@ class DbSettingsDialog(QDialog):
                                 "Потрібне власне підключення власника бази (поле вище).")
             return
         try:
-            root = self._root()
+            root = self._root_or_found()
         except ValueError:
             return
         if root is None:

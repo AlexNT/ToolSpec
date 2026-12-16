@@ -305,3 +305,26 @@ def test_spec_line_dialog_accounting_checkbox(qapp):
     assert dialog.values()["to_accounting"] is True  # новий рядок: галочка стоїть
     dialog.accounting_check.setChecked(False)
     assert dialog.values()["to_accounting"] is False
+
+
+def test_user_edit_dialog_locks_active_for_admin(qapp, services, admin, viewer):
+    from toolspec.models import ROLE_ADMIN, ROLE_VIEWER
+    from toolspec.ui.users_dialog import UserEditDialog
+
+    services.auth.update_user(admin, viewer.id, viewer.full_name, ROLE_VIEWER, False)
+    dialog = UserEditDialog(services.repos.users.get(viewer.id))
+    check, combo = dialog.active_check, dialog.role_combo
+    assert check.isEnabled() and not check.isChecked()
+    # Вибір адміністратора: галка стоїть і недоступна.
+    combo.setCurrentIndex(combo.findData(ROLE_ADMIN))
+    assert check.isChecked() and not check.isEnabled()
+    # Повернення ролі: галка знову доступна і в попередньому стані.
+    combo.setCurrentIndex(combo.findData(ROLE_VIEWER))
+    assert check.isEnabled() and not check.isChecked()
+
+
+def test_user_edit_dialog_existing_admin(qapp, services, admin):
+    from toolspec.ui.users_dialog import UserEditDialog
+
+    dialog = UserEditDialog(admin)
+    assert dialog.active_check.isChecked() and not dialog.active_check.isEnabled()

@@ -66,8 +66,11 @@ def test_not_synced_yet_gives_clear_error(services, designer, rev, photo_file, t
 
 def test_folder_not_set_or_missing(services, designer, rev, photo_file, tmp_path):
     services.media.store = FileStore(None)
-    with pytest.raises(FileStoreError, match="не задано"):
+    # Папку не знайдено автоматично (drive_folder) і вручну не вказано:
+    # текст має підказати, де її шукають і що зробити.
+    with pytest.raises(FileStoreError, match="не знайдено") as info:
         services.media.add_photo(designer, rev.id, photo_file)
+    assert "підключення.json" in str(info.value) and "ярлик" in str(info.value)
     services.media.store = FileStore(tmp_path / "нема")
     with pytest.raises(FileStoreError, match="недоступна"):
         services.media.add_photo(designer, rev.id, photo_file)

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
-from ..models import ROLE_LABELS, ROLE_VIEWER, User
+from ..models import ROLE_ADMIN, ROLE_LABELS, ROLE_VIEWER, User
 from .common import Session, guarded
 from .dialogs import _FormDialog, _combo
 
@@ -57,6 +57,29 @@ class UserEditDialog(_FormDialog):
         self.form.addRow("Ім'я", self.name_edit)
         self.form.addRow("Роль", self.role_combo)
         self.form.addRow("", self.active_check)
+        # Стан галки, який людина бачила до вибору ролі адміністратора:
+        # повертаємо його, коли роль міняють назад, щоб вибір не губився.
+        self._active_before_admin = self.active_check.isChecked()
+        self.role_combo.currentIndexChanged.connect(self._sync_active_check)
+        self._sync_active_check()
+
+    def _sync_active_check(self, *_args) -> None:
+        """Адміністратор завжди може входити: галку ставимо і вимикаємо.
+
+        Це лише підказка в інтерфейсі; саму заборону тримає
+        AuthService.update_user, а UsersRepo.update не запише вимкненого
+        адміністратора навіть при прямому виклику.
+        """
+        is_admin = self.role_combo.currentData() == ROLE_ADMIN
+        if is_admin and self.active_check.isEnabled():
+            self._active_before_admin = self.active_check.isChecked()
+            self.active_check.setChecked(True)
+            self.active_check.setEnabled(False)
+            self.active_check.setToolTip("Адміністратор завжди може входити")
+        elif not is_admin and not self.active_check.isEnabled():
+            self.active_check.setEnabled(True)
+            self.active_check.setChecked(self._active_before_admin)
+            self.active_check.setToolTip("")
 
 
 class UsersDialog(QDialog):

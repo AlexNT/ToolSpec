@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFormLayout, QLabel, QPlainTextEdit, QPushButton, QTabWidget,
@@ -16,10 +18,12 @@ from PySide6.QtWidgets import (
 
 from ..models import format_money
 from .comments_tab import CommentsTab
-from .common import Session, guarded
+from .common import USER_ERRORS, Session, guarded
 from .photos_tab import PhotosTab
 from .spec_tab import LinksTab, SpecTab
 from .videos_tab import VideosTab
+
+_log = logging.getLogger(__name__)
 
 
 class OverviewTab(QWidget):
@@ -128,12 +132,26 @@ class ItemCard(QTabWidget):
         self.revision_id = (self.session.services.catalog.current_revision(item_id).id
                             if item_id else 0)
         editable = self.session.can_edit_item(item_id)
-        self.overview.show_item(item_id)
-        self.spec.show_revision(self.revision_id, editable)
-        self.photos.show_revision(self.revision_id, editable)
-        self.videos.show_revision(self.revision_id, editable)
-        self.links.show_revision(self.revision_id)
-        self.comments.show_item(item_id)
+        rev_id = self.revision_id
+        # Кожна вкладка оновлюється окремо: помилка в одній (наприклад, фото
+        # недоступні, бо на цьому ПК не задано папку Диска) не має лишати
+        # інші показувати попередній виріб. 16.12.2026 саме так вкладка
+        # «Відгуки» лишалась вимкненою: до неї черга не доходила.
+        for update in (
+            lambda: self.overview.show_item(item_id),
+            lambda: self.spec.show_revision(rev_id, editable),
+            lambda: self.photos.show_revision(rev_id, editable),
+            lambda: self.videos.show_revision(rev_id, editable),
+            lambda: self.links.show_revision(rev_id),
+            lambda: self.comments.show_item(item_id),
+        ):
+            try:
+                update()
+            except USER_ERRORS:
+                # Помилки правил і недоступних файлів (не помилки коду) лише
+                # пишемо в журнал: вікно з попередженням на кожен клік по
+                # таблиці заважало б працювати з рештою вкладок.
+                _log.warning("Вкладку картки не оновлено", exc_info=True)
 
     def _on_spec_changed(self) -> None:
         # Специфікація впливає на ціну, посилання і список деталей для фото.

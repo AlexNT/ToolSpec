@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from ..models import User
+from ..models import ROLE_ADMIN, User
 from .database import Database
 from .timeutil import now_iso
 
@@ -75,10 +75,18 @@ class UsersRepo:
         return [_to_user(r) for r in self.db.query_all("SELECT * FROM users ORDER BY login")]
 
     def update(self, user_id: int, full_name: str, role: str, is_active: bool) -> None:
-        """Правка адміністратором. pending скидається: збереження і є розгляд запиту."""
+        """Правка адміністратором. pending скидається: збереження і є розгляд запиту.
+
+        Запис з роллю admin завжди зберігається активним (is_active = 1), навіть
+        якщо передано False: адміністратор не може бути вимкненим. Сервіс таку
+        спробу відхиляє з поясненням, а тут останній запобіжник для викликів в обхід
+        сервісу. Наявні в базі вимкнені адміністратори не чіпаються, поки їх не
+        збережуть.
+        """
+        active = bool(is_active) or role == ROLE_ADMIN
         self.db.execute(
             "UPDATE users SET full_name = ?, role = ?, is_active = ?, pending = 0 WHERE id = ?",
-            (full_name, role, int(is_active), user_id),
+            (full_name, role, int(active), user_id),
         )
 
     def set_password_hash(self, user_id: int, password_hash: str) -> None:

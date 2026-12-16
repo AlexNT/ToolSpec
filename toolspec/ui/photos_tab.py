@@ -1,8 +1,9 @@
 """Вкладка фото виробу: мініатюри виробу і деталей, перегляд вибраного фото,
 додавання з файлу або з буфера обміну (кнопка чи Ctrl+V).
 
-Вміст фото лежить у базі; мініатюри будуються з байтів через
-QPixmap.loadFromData, файл на диск не пишеться.
+Файли фото лежать у спільній папці Google Диска (старі рядки ще в базі);
+мініатюри будуються з байтів через QPixmap.loadFromData. Недоступний файл
+не ламає вкладку: на місці перегляду пишеться причина.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import Photo, format_size
+from ..services.guards import CatalogError
 from ..services.media_limits import PHOTO_SUFFIXES
 from .common import Session, confirm, guarded
 
@@ -63,6 +65,7 @@ class PhotosTab(QWidget):
         self.revision_id = 0
         self.editable = False
         self.photos: dict[int, Photo] = {}
+        self.errors: dict[int, str] = {}  # id фото -> чому файл не прочитався
 
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
@@ -113,6 +116,7 @@ class PhotosTab(QWidget):
         media = self.session.services.media
         self.list.clear()
         self.photos.clear()
+        self.errors.clear()
         self.target_combo.clear()
         self.target_combo.addItem("Виріб загалом", None)
         if not self.revision_id:
@@ -137,8 +141,20 @@ class PhotosTab(QWidget):
         self._show_preview()
 
     def _pixmap(self, photo: Photo) -> QPixmap:
+        """Картинка фото; порожня, якщо файл не прочитався (причина в self.errors).
+
+        Файл може бути недоступний: не задано папку фото на цьому ПК, Google
+        Диск ще не синхронізував файл. Раніше FileStoreError звідси виходив
+        назовні і зупиняв ItemCard.show_item, через що вкладка «Відгуки» не
+        оновлювалась і лишалась вимкненою (16.12.2026).
+        """
         pixmap = QPixmap()
-        data = self.session.services.media.photo_bytes(photo)
+        try:
+            data = self.session.services.media.photo_bytes(photo)
+        except (CatalogError, OSError) as exc:
+            self.errors[photo.id] = str(exc)
+            return pixmap
+        self.errors.pop(photo.id, None)
         if data:
             pixmap.loadFromData(data)
         return pixmap
@@ -156,7 +172,10 @@ class PhotosTab(QWidget):
         pixmap = self._pixmap(photo)
         if pixmap.isNull():
             self.preview.setPixmap(QPixmap())
-            self.preview.setText(f"Фото не знайдено в базі: {photo.legacy_path or photo.file_name}")
+            error = self.errors.get(photo.id)
+            self.preview.setText(
+                f"Фото недоступне. {error}" if error
+                else f"Фото не знайдено в базі: {photo.legacy_path or photo.file_name}")
             return
         self.preview.setPixmap(pixmap.scaled(
             self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,

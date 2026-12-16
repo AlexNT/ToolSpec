@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..models import Comment
+from ..models import ROLE_ADMIN, Comment
 from .common import Session, confirm, guarded
 from .rating_widget import StarRating
 
@@ -43,6 +43,11 @@ class CommentsTab(QWidget):
         self.comments: list[Comment] = []
 
         self.summary_label = QLabel()
+        # Пояснення, чому щось недоступно (виріб закрито адміністратором).
+        # Без нього вимкнені зірки виглядали як поломка програми.
+        self.hint_label = QLabel()
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setVisible(False)
         self.stars = StarRating()
         self.clear_rating_btn = QPushButton("Прибрати мою оцінку")
         self.list = QListWidget()
@@ -53,6 +58,8 @@ class CommentsTab(QWidget):
         self.add_btn = QPushButton("Додати коментар")
         self.edit_btn = QPushButton("Змінити")
         self.delete_btn = QPushButton("Видалити")
+        self.edit_btn.setToolTip("Виберіть свій коментар у списку")
+        self.delete_btn.setToolTip("Виберіть коментар у списку")
 
         rating_row = QHBoxLayout()
         rating_row.addWidget(QLabel("Моя оцінка:"))
@@ -65,6 +72,7 @@ class CommentsTab(QWidget):
         list_buttons.addWidget(self.delete_btn)
         layout = QVBoxLayout(self)
         layout.addWidget(self.summary_label)
+        layout.addWidget(self.hint_label)
         layout.addLayout(rating_row)
         layout.addWidget(QLabel("Коментарі"))
         layout.addWidget(self.list, 1)
@@ -81,6 +89,7 @@ class CommentsTab(QWidget):
         self.show_item(0)
 
     def show_item(self, item_id: int) -> None:
+        """Показує відгуки виробу; item_id=0 означає, що в таблиці нічого не вибрано."""
         self.item_id = item_id
         enabled = bool(item_id)
         for widget in (self.stars, self.new_edit, self.add_btn):
@@ -92,7 +101,9 @@ class CommentsTab(QWidget):
         self.list.clear()
         if not self.item_id:
             self.comments = []
-            self.summary_label.setText("Виберіть виріб у списку")
+            self.summary_label.setText(
+                "Виберіть виріб у таблиці ліворуч, щоб оцінити його або написати відгук")
+            self._set_hint("")
             self.stars.set_value(0)
             self._update_buttons()
             return
@@ -105,6 +116,13 @@ class CommentsTab(QWidget):
         changeable = feedback.can_change_rating(self.session.user, self.item_id)
         self.stars.setEnabled(changeable)
         self.clear_rating_btn.setEnabled(mine is not None and changeable)
+        locked = self.session.services.catalog.get_item(self.item_id).edit_locked
+        if locked and self.session.user.role != ROLE_ADMIN:
+            self._set_hint(
+                "Виріб закрив адміністратор. Свою оцінку і свої коментарі тепер змінює"
+                " або прибирає лише він. Новий коментар і першу оцінку дати можна.")
+        else:
+            self._set_hint("")
         self.comments = feedback.list_comments(self.item_id)
         for comment in self.comments:
             head = f"{comment.author}, {local_time(comment.created_at)}"
@@ -114,6 +132,10 @@ class CommentsTab(QWidget):
             row.setData(Qt.ItemDataRole.UserRole, comment.id)
             self.list.addItem(row)
         self._update_buttons()
+
+    def _set_hint(self, text: str) -> None:
+        self.hint_label.setText(text)
+        self.hint_label.setVisible(bool(text))
 
     def _selected(self) -> Comment | None:
         row = self.list.currentRow()
