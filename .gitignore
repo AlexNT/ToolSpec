@@ -10,7 +10,3 @@ dist/
 .neon
 .env
 .env.*
-# Налаштування входу Google: клієнт OAuth з Google Cloud і дані організації.
-# Потрапляють лише в exe (ToolSpec.spec), у git ні.
-resources/google_client.json
-resources/organization.json
