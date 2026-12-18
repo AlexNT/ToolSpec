@@ -1,9 +1,13 @@
 """Вкладка «Специфікація» картки виробу.
 
 Посилання на комплектуючі з 18.12.2026 (прохання Oleksii) видно прямо в
-таблиці, колонка «Посилання»: подвійний клік по ній відкриває адресу в
-браузері, по будь-якій іншій колонці відкриває рядок на правку. Окремої
-вкладки «Посилання» більше немає.
+таблиці, колонка «Посилання». Повна адреса там не пишеться, бо довгі адреси
+магазинів роздували таблицю: у клітинці лише підкреслений підпис
+«Посилання» кольором посилання, а адреса в даних клітинки (UserRole) і в
+підказці при наведенні. Клік по підпису відкриває адресу в браузері,
+подвійний клік по ньому нічого більше не робить (інакше браузер відкрився б
+двічі), подвійний клік по іншій колонці відкриває рядок на правку. Порожнє
+посилання дає порожню клітинку. Окремої вкладки «Посилання» немає.
 
 Колонка «Позначення» з 18.12.2026 показується лише тоді, коли хоч один
 рядок виробу має позначення зі старих часів: нові рядки його не мають
@@ -37,6 +41,8 @@ from .spec_line_dialog import SpecLineDialog
 _HEADERS = ["№", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
             "Ціна, $", "Бухг.", "Посилання", "Примітка"]
 _URL_COL = _HEADERS.index("Посилання")
+# Що пишеться в клітинці замість повної адреси.
+LINK_CAPTION = "Посилання"
 
 
 def _cell(text: str, line_id: int | None = None) -> QTableWidgetItem:
@@ -85,7 +91,12 @@ class SpecTab(QWidget):
         self.add_btn.clicked.connect(self._add)
         self.edit_btn.clicked.connect(self._edit)
         self.delete_btn.clicked.connect(self._delete)
+        self.table.cellClicked.connect(self._on_click)
         self.table.cellDoubleClicked.connect(self._on_double_click)
+        # Курсор-рука над підписом посилання, як у браузері. cellEntered
+        # приходить лише з увімкненим стеженням за мишею.
+        self.table.setMouseTracking(True)
+        self.table.cellEntered.connect(self._on_cell_entered)
 
     def show_revision(self, revision_id: int, editable: bool) -> None:
         self.revision_id = revision_id
@@ -104,7 +115,7 @@ class SpecTab(QWidget):
                 _qty(line.quantity), line.unit, format_money(line.unit_price_uah_cents(rate)),
                 format_money(line.total_uah_cents(rate)), format_usd(line.unit_price_usd_e4),
                 "так" if line.to_accounting else "-",
-                line.url, line.note,
+                LINK_CAPTION if line.url else "", line.note,
             ]
             for col, text in enumerate(values):
                 self.table.setItem(row, col, _cell(text, line.id if col == 0 else None))
@@ -112,13 +123,14 @@ class SpecTab(QWidget):
                 # Колір посилання з палітри: видно, що по ньому можна клікнути,
                 # і в темній темі теж.
                 url_cell = self.table.item(row, _URL_COL)
+                url_cell.setData(Qt.ItemDataRole.UserRole, line.url)
                 url_cell.setForeground(QApplication.palette().link())
                 # Підкреслення, як у браузері: колір сам по собі в таблиці легко
                 # сплутати з виділенням.
                 font = url_cell.font()
                 font.setUnderline(True)
                 url_cell.setFont(font)
-                url_cell.setToolTip("Подвійний клік відкриває посилання в браузері")
+                url_cell.setToolTip(line.url)
         # Колонка 1 «Позначення»: лише для старих рядків, де воно заповнене.
         self.table.setColumnHidden(1, not any(line.designation for line in lines))
         self.table.resizeColumnsToContents()
@@ -136,14 +148,34 @@ class SpecTab(QWidget):
         line_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         return self.session.services.repos.spec.get_line(line_id)
 
-    def _on_double_click(self, row: int, col: int) -> None:
-        """Клік по заповненому посиланню відкриває браузер, решта відкриває правку."""
-        url = self.table.item(row, _URL_COL).text() if col == _URL_COL else ""
+    def url_at(self, row: int) -> str:
+        """Повна адреса посилання рядка таблиці або "", якщо його немає."""
+        cell = self.table.item(row, _URL_COL)
+        return (cell.data(Qt.ItemDataRole.UserRole) or "") if cell else ""
+
+    def _on_click(self, row: int, col: int) -> None:
+        """Клік по підпису «Посилання» відкриває адресу в браузері."""
+        url = self.url_at(row) if col == _URL_COL else ""
         if url:
             # Сервіс пропускає лише http(s), тож file:// чи запуск програм тут неможливі.
             QDesktopServices.openUrl(QUrl(url))
+
+    def _on_double_click(self, row: int, col: int) -> None:
+        """Подвійний клік відкриває правку рядка, крім клітинки з посиланням.
+
+        По посиланню перший клік уже відкрив браузер (_on_click), тож тут
+        нічого не робимо, щоб не відкривати правку поверх браузера.
+        """
+        if col == _URL_COL and self.url_at(row):
+            return
+        self._edit()
+
+    def _on_cell_entered(self, row: int, col: int) -> None:
+        """Рука над посиланням, звичайна стрілка над рештою клітинок."""
+        if col == _URL_COL and self.url_at(row):
+            self.table.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         else:
-            self._edit()
+            self.table.viewport().unsetCursor()
 
     def _add(self) -> None:
         dialog = SpecLineDialog(self.session, parent=self)

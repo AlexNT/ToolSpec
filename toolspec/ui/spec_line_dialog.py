@@ -19,7 +19,9 @@ line_type, тож у старих рядках тип лишається як б
 Ціна з 18.12.2026 (схема v15, прохання Oleksii) вводиться в $ або в грн,
 перемикач поруч з полем. Введене в $ іде в базу як є, введене в грн
 сервіс ділить на поточний курс НБУ (spec_service.py). Під полем підказка
-з перерахунком в іншу валюту. Без курсу пункт «грн» вимкнений. Старий
+з перерахунком в іншу валюту. Новий рядок і рядок з нульовою ціною
+відкриваються в «грн», рядок з ціною в $ у «$». Без курсу пункт «грн»
+вимкнений, і тоді завжди «$». Старий
 рядок з гривневою ціною відкривається в грн; якщо ціну не змінювати, вона
 так і лишається гривневою (без курсу теж можна зберегти інші поля).
 """
@@ -97,8 +99,16 @@ class SpecLineDialog(_FormDialog):
             self._legacy_text = format_money(line.unit_price_cents)
             self.price_edit.setText(self._legacy_text)
             self.currency_combo.setCurrentIndex(1)
+        elif line is not None and line.unit_price_usd_e4:
+            # Ціна вже в $: показуємо її як збережено, без перерахунку туди й назад.
+            self.price_edit.setText(format_usd(line.unit_price_usd_e4))
         else:
-            self.price_edit.setText(format_usd(line.unit_price_usd_e4) if line else "0,00")
+            # Новий рядок або рядок з нульовою ціною: за замовчуванням «грн»
+            # (прохання Oleksii 18.12.2026, ціни зазвичай відомі в гривнях).
+            # Без курсу пункт «грн» вимкнений, тоді лишається «$».
+            self.price_edit.setText("0,00")
+            if self.rate is not None:
+                self.currency_combo.setCurrentIndex(1)
         self.price_hint = QLabel()
         # Підказка з перерахунком під полем, у тому ж рядку форми.
         price_row = QWidget()

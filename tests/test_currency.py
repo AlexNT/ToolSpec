@@ -205,8 +205,10 @@ def test_spec_dialog_currency(services, designer, part):
     services.rates.set(UsdRate(40.0, "18.12.2026"))
     part("Гвинт")
     dialog = SpecLineDialog(Session(services, designer))
-    assert dialog.currency() == "USD"  # нова ціна за замовчуванням у доларах
+    # Нова ціна за замовчуванням у гривнях (прохання Oleksii 18.12.2026).
+    assert dialog.currency() == "UAH"
     dialog.name_combo.setCurrentIndex(0)
+    dialog.currency_combo.setCurrentIndex(0)
     dialog.price_edit.setText("2,5")
     assert dialog.values()["price_usd_e4"] == 25_000
     assert "100,00 грн" in dialog.price_hint.text()
@@ -219,10 +221,38 @@ def test_spec_dialog_currency(services, designer, part):
     services.rates.set(None)
     offline = SpecLineDialog(Session(services, designer))
     assert not offline.currency_combo.model().item(1).isEnabled()
+    assert offline.currency() == "USD"  # «грн» вимкнено, тож лишається «$»
     offline.currency_combo.setCurrentIndex(1)
     offline.name_combo.setCurrentIndex(0)
     with pytest.raises(ValueError, match="Курс долара недоступний"):
         offline.values()
+
+
+def test_spec_dialog_default_currency_for_existing_lines(services, designer, part):
+    """Рядок з ціною в $ відкривається в «$», рядок з нульовою ціною в «грн»."""
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from toolspec.ui.common import Session
+    from toolspec.ui.spec_line_dialog import SpecLineDialog
+
+    QApplication.instance() or QApplication([])
+    services.rates.set(UsdRate(40.0, "18.12.2026"))
+    _item, rev = _rev(services, designer)
+    usd_id = services.spec.add_line(designer, rev.id, part_id=part("Гвинт"),
+                                    price_usd_e4=25_000)
+    zero_id = services.spec.add_line(designer, rev.id, part_id=part("Гайка"),
+                                     price_usd_e4=0)
+    session = Session(services, designer)
+
+    usd = SpecLineDialog(session, services.repos.spec.get_line(usd_id))
+    assert usd.currency() == "USD" and usd.price_edit.text() == "2,50"
+    # Без змін ціна лишається тією самою в $, без перерахунку через гривні.
+    assert usd.values()["price_usd_e4"] == 25_000
+
+    zero = SpecLineDialog(session, services.repos.spec.get_line(zero_id))
+    assert zero.currency() == "UAH" and zero.price_edit.text() == "0,00"
+    assert zero.values()["price_uah_cents"] == 0
 
 
 def test_old_uah_line_saved_without_rate(services, designer, part):

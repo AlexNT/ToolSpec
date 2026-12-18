@@ -47,7 +47,8 @@ def test_main_window_for_designer(qapp, services, designer, photo_file):
     assert window.card.overview.labels["price"].text() == "15,00 грн"
     assert window.card.spec.table.rowCount() == 1
     # Посилання в самій таблиці специфікації, окремої вкладки немає.
-    assert window.card.spec.table.item(0, _URL_COL).text() == "https://example.com/r"
+    assert window.card.spec.table.item(0, _URL_COL).text() == "Посилання"
+    assert window.card.spec.url_at(0) == "https://example.com/r"
     assert not hasattr(window.card, "links")
     assert window.card.photos.list.count() == 1
     assert window.card.spec.add_btn.isEnabled()

@@ -253,7 +253,7 @@ def test_admin_removes_part_photo(qapp, services, admin, monkeypatch, no_boxes):
 
 
 def test_spec_link_column_opens_browser(qapp, services, designer, part, monkeypatch):
-    """Подвійний клік по посиланню відкриває браузер, по іншій клітинці правку."""
+    """Клік по підпису «Посилання» відкриває браузер, подвійний клік деінде правку."""
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QDesktopServices
     from toolspec.ui.spec_tab import _URL_COL, SpecTab
@@ -268,10 +268,19 @@ def test_spec_link_column_opens_browser(qapp, services, designer, part, monkeypa
     monkeypatch.setattr(tab, "_edit", lambda *a: edited.append(True))
     tab.show_revision(rev.id, True)
     assert tab.table.horizontalHeaderItem(_URL_COL).text() == "Посилання"
-    assert tab.table.item(0, _URL_COL).font().underline()
+    cell = tab.table.item(0, _URL_COL)
+    # Замість повної адреси підпис, адреса лишається в підказці.
+    assert cell.text() == "Посилання" and cell.font().underline()
+    assert cell.toolTip() == "https://example.com/m3"
+    assert tab.url_at(0) == "https://example.com/m3"
+    assert tab.table.item(1, _URL_COL).text() == "" and tab.url_at(1) == ""
 
-    tab._on_double_click(0, _URL_COL)
+    tab._on_click(0, _URL_COL)
     assert opened == [QUrl("https://example.com/m3")] and not edited
+    tab._on_double_click(0, _URL_COL)  # браузер уже відкрито першим кліком
+    tab._on_click(0, 2)  # клік по назві нічого не відкриває
+    tab._on_click(1, _URL_COL)  # порожнє посилання теж
+    assert len(opened) == 1 and not edited
     tab._on_double_click(0, 2)  # назва: правка рядка
     tab._on_double_click(1, _URL_COL)  # порожнє посилання: теж правка
     assert len(opened) == 1 and len(edited) == 2
