@@ -1,4 +1,8 @@
-"""Вкладка «Відгуки»: оцінка виробу зірками і коментарі.
+"""Блок «Оцінка і відгуки»: оцінка виробу зірками і коментарі.
+
+З 18.12.2026 це не окрема вкладка картки, а нижня частина вкладки
+«Загальне» (OverviewTab.feedback, він же ItemCard.comments). Ім'я класу
+й файлу лишилось від вкладки.
 
 Угорі середня оцінка і власна оцінка користувача (StarRating), нижче
 список коментарів від старих до нових і поле для нового. Правила (хто що
@@ -71,6 +75,9 @@ class CommentsTab(QWidget):
         list_buttons.addWidget(self.edit_btn)
         list_buttons.addWidget(self.delete_btn)
         layout = QVBoxLayout(self)
+        # Блок вкладено у вкладку «Загальне»: власні поля дали б зсув
+        # відносно фото і відомостей.
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.summary_label)
         layout.addWidget(self.hint_label)
         layout.addLayout(rating_row)

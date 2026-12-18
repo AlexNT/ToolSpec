@@ -1,9 +1,14 @@
-"""Вкладка фото виробу: мініатюри виробу і деталей, перегляд вибраного фото,
-додавання з файлу або з буфера обміну (кнопка чи Ctrl+V).
+"""Фото виробу: сітка мініатюр виробу і деталей, збільшений перегляд у
+окремому вікні, додавання з файлу або з буфера обміну (кнопка чи Ctrl+V).
+
+З 18.12.2026 (прохання Oleksii) це не окрема вкладка картки, а нижня
+частина вкладки «Загальне» (`item_card.OverviewTab`). Клас лишився
+PhotosTab, а атрибут картки `ItemCard.photos`, щоб не міняти звернення
+з інших місць і тестів.
 
 Файли фото лежать у спільній папці Google Диска (старі рядки ще в базі);
 мініатюри будуються з байтів через QPixmap.loadFromData. Недоступний файл
-не ламає вкладку: на місці перегляду пишеться причина.
+не ламає вкладку: у рядку стану і у вікні перегляду пишеться причина.
 """
 
 from __future__ import annotations
@@ -14,15 +19,18 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QPushButton, QSplitter, QVBoxLayout, QWidget,
+    QListWidgetItem, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..models import Photo, format_size
 from ..services.guards import CatalogError
 from ..services.media_limits import PHOTO_SUFFIXES
 from .common import Session, confirm, guarded
+from .photo_viewer import PhotoViewer
 
-_THUMB = QSize(120, 90)
+# Розмір мініатюри в сітці, px. 4:3, як у більшості фото з телефону;
+# вертикальні фото вписуються в ту саму рамку зі збереженням пропорцій.
+_THUMB = QSize(140, 105)
 
 
 def image_to_png(image: QImage) -> bytes:
@@ -59,6 +67,13 @@ def clipboard_photo() -> tuple[bytes, str] | Path | None:
 
 
 class PhotosTab(QWidget):
+    """Сітка мініатюр фото робочої ревізії і кнопки правки.
+
+    Клік по мініатюрі відкриває PhotoViewer (self.viewer) зі збільшеним
+    фото. Рядок стану (self.preview) під сіткою пише, скільки фото, або
+    чому вибране фото недоступне.
+    """
+
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
         self.session = session
@@ -66,24 +81,29 @@ class PhotosTab(QWidget):
         self.editable = False
         self.photos: dict[int, Photo] = {}
         self.errors: dict[int, str] = {}  # id фото -> чому файл не прочитався
+        # Готові картинки за id фото: вікно перегляду бере їх звідси, щоб не
+        # читати файл з Диска вдруге. Порожній QPixmap означає помилку.
+        self.pixmaps: dict[int, QPixmap] = {}
+        self.viewer: PhotoViewer | None = None
 
         self.list = QListWidget()
         self.list.setViewMode(QListWidget.ViewMode.IconMode)
         self.list.setIconSize(_THUMB)
         self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.list.setMovement(QListWidget.Movement.Static)
+        self.list.setWordWrap(True)
+        # Комірка трохи більша за мініатюру: місце під підпис у два рядки.
+        self.list.setGridSize(QSize(_THUMB.width() + 16, _THUMB.height() + 40))
+        self.list.setSpacing(4)
         self.preview = QLabel("Немає фото")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(240, 180)
+        self.preview.setWordWrap(True)
         # Фото прив'язується до виробу загалом або до рядка специфікації.
         self.target_combo = QComboBox()
         self.add_btn = QPushButton("Додати фото")
         self.paste_btn = QPushButton("Вставити з буфера")
-        self.paste_btn.setToolTip("Ctrl+V на цій вкладці робить те саме")
+        self.paste_btn.setToolTip("Ctrl+V, коли фокус на фото, робить те саме")
         self.delete_btn = QPushButton("Видалити фото")
 
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(self.list)
-        splitter.addWidget(self.preview)
         buttons = QHBoxLayout()
         buttons.addWidget(QLabel("До чого:"))
         buttons.addWidget(self.target_combo, 1)
@@ -93,14 +113,21 @@ class PhotosTab(QWidget):
         for widget in self._edit_widgets:
             widget.setVisible(session.can_edit)
         layout = QVBoxLayout(self)
-        layout.addWidget(splitter)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.list, 1)
+        layout.addWidget(self.preview)
         layout.addLayout(buttons)
 
         self.list.currentItemChanged.connect(self._show_preview)
+        self.list.itemClicked.connect(lambda _row: self.open_viewer())
+        # Enter на вибраній мініатюрі теж відкриває перегляд (з клавіатури).
+        self.list.itemActivated.connect(lambda _row: self.open_viewer())
         self.add_btn.clicked.connect(self._add)
         self.paste_btn.clicked.connect(self.paste)
         self.delete_btn.clicked.connect(self._delete)
-        # Ctrl+V діє, коли фокус десь усередині вкладки (список, кнопки).
+        # Ctrl+V діє, коли фокус десь усередині блоку фото (сітка, кнопки).
+        # Поле приміток на тій самій вкладці лежить поза ним, тож там Ctrl+V
+        # вставляє текст, як звичайно.
         shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(self.paste)
@@ -117,6 +144,7 @@ class PhotosTab(QWidget):
         self.list.clear()
         self.photos.clear()
         self.errors.clear()
+        self.pixmaps.clear()
         self.target_combo.clear()
         self.target_combo.addItem("Виріб загалом", None)
         if not self.revision_id:
@@ -132,10 +160,12 @@ class PhotosTab(QWidget):
                 line_names.get(photo.spec_line_id, "") if photo.spec_line_id else "Виріб"
             )
             pixmap = self._pixmap(photo)
+            self.pixmaps[photo.id] = pixmap
             icon = (QIcon(pixmap.scaled(_THUMB, Qt.AspectRatioMode.KeepAspectRatio))
                     if not pixmap.isNull() else QIcon())
             row = QListWidgetItem(icon, title or "Фото")
-            row.setToolTip(f"{photo.file_name}, {format_size(photo.size_bytes)}")
+            row.setToolTip(f"{photo.file_name}, {format_size(photo.size_bytes)}\n"
+                           "Клік: збільшити")
             row.setData(Qt.ItemDataRole.UserRole, photo.id)
             self.list.addItem(row)
         self._show_preview()
@@ -145,8 +175,8 @@ class PhotosTab(QWidget):
 
         Файл може бути недоступний: не задано папку фото на цьому ПК, Google
         Диск ще не синхронізував файл. Раніше FileStoreError звідси виходив
-        назовні і зупиняв ItemCard.show_item, через що вкладка «Відгуки» не
-        оновлювалась і лишалась вимкненою (16.12.2026).
+        назовні і зупиняв ItemCard.show_item, через що блок відгуків не
+        оновлювався і лишався вимкненим (16.12.2026).
         """
         pixmap = QPixmap()
         try:
@@ -163,24 +193,49 @@ class PhotosTab(QWidget):
         row = self.list.currentItem()
         return self.photos.get(row.data(Qt.ItemDataRole.UserRole)) if row else None
 
+    def _error_text(self, photo: Photo) -> str:
+        """Чому фото не показується: помилка читання або відсутній вміст."""
+        error = self.errors.get(photo.id)
+        if error:
+            return f"Фото недоступне. {error}"
+        return f"Фото не знайдено в базі: {photo.legacy_path or photo.file_name}"
+
     def _show_preview(self, *_args) -> None:
+        """Оновлює рядок стану під сіткою для вибраного фото."""
         photo = self._current()
         if photo is None:
-            self.preview.setPixmap(QPixmap())
-            self.preview.setText("Немає фото" if not self.photos else "Виберіть фото")
+            self.preview.setText("Немає фото" if not self.photos
+                                 else f"Фото: {len(self.photos)}. Клік по мініатюрі збільшує.")
             return
-        pixmap = self._pixmap(photo)
-        if pixmap.isNull():
-            self.preview.setPixmap(QPixmap())
-            error = self.errors.get(photo.id)
-            self.preview.setText(
-                f"Фото недоступне. {error}" if error
-                else f"Фото не знайдено в базі: {photo.legacy_path or photo.file_name}")
+        if self.pixmaps.get(photo.id, QPixmap()).isNull():
+            self.preview.setText(self._error_text(photo))
             return
-        self.preview.setPixmap(pixmap.scaled(
-            self.preview.size(), Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        ))
+        self.preview.setText(f"{photo.file_name}, {format_size(photo.size_bytes)}")
+
+    def open_viewer(self) -> PhotoViewer | None:
+        """Відкриває вибране фото у вікні перегляду.
+
+        Вікно модальне, але показується через show(), а не exec(): так
+        тести можуть перевірити його без дисплея, а людина однаково не
+        клацне в картку, поки перегляд відкритий.
+        """
+        if self._current() is None:
+            return None
+        pages = []
+        for i in range(self.list.count()):
+            row = self.list.item(i)
+            photo = self.photos[row.data(Qt.ItemDataRole.UserRole)]
+            pixmap = self.pixmaps.get(photo.id, QPixmap())
+            error = "" if not pixmap.isNull() else self._error_text(photo)
+            pages.append((pixmap, row.text(), error))
+        if self.viewer is not None:
+            self.viewer.close()
+        self.viewer = PhotoViewer(pages, self.list.currentRow(), self)
+        # Гортання у вікні перегляду пересуває вибір у сітці, щоб після
+        # закриття «Видалити фото» стосувалось того, що людина бачила.
+        self.viewer.index_changed.connect(self.list.setCurrentRow)
+        self.viewer.show()
+        return self.viewer
 
     def _add(self) -> None:
         patterns = " ".join(f"*{s}" for s in sorted(PHOTO_SUFFIXES))

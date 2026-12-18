@@ -346,3 +346,44 @@ def test_group_buttons_create_and_delete(qapp, services, admin, monkeypatch, no_
     panel.delete_btn.click()  # непорожню не видалить, пояснення у вікні
     assert "позицій" in no_boxes[-1]
     assert services.part_groups.get(sub)
+
+
+def test_copy_part_from_parts_dialog(qapp, services, admin, designer, monkeypatch, no_boxes):
+    """«Копіювати» відкриває форму з назвою «(копія)», групою і фото джерела."""
+    services.part_groups.create(admin, "Кріплення")
+    group_id = services.part_groups.choices()[0][0]
+    source = services.parts.propose(admin, name="Гвинт", group_id=group_id)
+    services.parts.set_photo(admin, source.id, _png(), ".png")
+    seen = {}
+
+    def fake_exec(dialog):
+        seen["name"] = dialog.name_edit.text()
+        seen["group"] = dialog.values()["group_id"]
+        seen["photo"] = not dialog.photo_label.pixmap().isNull()
+        dialog.name_edit.setText("Гвинт М4")
+        return True
+
+    monkeypatch.setattr(PartEditDialog, "exec", fake_exec)
+    dialog = PartsDialog(Session(services, admin))
+    assert dialog.copy_btn.isVisibleTo(dialog)
+    dialog.table.selectRow(0)
+    assert [a.text() for a in dialog.build_context_menu().actions()] == ["Копіювати", "Змінити"]
+    dialog.copy_btn.click()
+    assert seen == {"name": "Гвинт (копія)", "group": group_id, "photo": True}
+    copy = next(p for p in services.parts.list_all() if p.name == "Гвинт М4")
+    assert copy.photo_file_id == services.parts.get(source.id).photo_file_id
+    assert dialog._current().id == copy.id  # копію виділено в таблиці
+
+    # Конструктор: копія йде на схвалення, у меню лише «Копіювати».
+    view = PartsDialog(Session(services, designer))
+    view.table.selectRow(0)
+    assert [a.text() for a in view.build_context_menu().actions()] == ["Копіювати"]
+    monkeypatch.setattr(PartEditDialog, "exec", lambda d: True)
+    view.copy_btn.click()
+    assert "на схвалення" in no_boxes[-1]
+
+
+def test_viewer_has_no_copy(qapp, services, admin, viewer):
+    services.parts.propose(admin, name="Гвинт")
+    dialog = PartsDialog(Session(services, viewer))
+    assert not dialog.copy_btn.isVisibleTo(dialog)

@@ -18,6 +18,9 @@ from .guards import (
 )
 from .permissions import can_edit_item, require_admin, require_edit
 
+# Довжина колонки items.author (VARCHAR(200), схема v14).
+AUTHOR_MAX = 200
+
 
 class CatalogService:
     def __init__(self, repos: Repositories):
@@ -59,8 +62,15 @@ class CatalogService:
             if other.code == code and other.id != own_id:
                 raise CatalogError(f"Позначення «{code}» уже використане")
 
+    def _validate_author(self, author: str) -> str:
+        """Автор виробу: довільний текст до AUTHOR_MAX символів, може бути порожнім."""
+        author = " ".join(author.split())
+        if len(author) > AUTHOR_MAX:
+            raise CatalogError(f"Автор задовгий: більше {AUTHOR_MAX} символів")
+        return author
+
     def create_item(self, user: User, code: str, name: str, description: str = "",
-                    folder_id: int | None = None) -> Item:
+                    folder_id: int | None = None, author: str = "") -> Item:
         """Створює виріб у каталозі folder_id разом з його робочою ревізією.
 
         Поділу на оснастки й модулі більше немає. Колонки kind і discipline
@@ -69,23 +79,27 @@ class CatalogService:
         """
         require_edit(user)
         code, name = self._validate_item(code, name)
+        author = self._validate_author(author)
         self._check_code_free(code)
         if folder_id is not None and self.repos.folders.get(folder_id) is None:
             raise CatalogError("Каталог не знайдено")
         with self.repos.db.transaction():
             item_id = self.repos.items.add(
-                KIND_MODULE, code, name, "mixed", description, user.id, folder_id
+                KIND_MODULE, code, name, "mixed", description, user.id, folder_id,
+                author,
             )
             self.repos.revisions.add(item_id, "", user.id)
         return self.get_item(item_id)
 
     def update_item(self, user: User, item_id: int, code: str, name: str,
-                    description: str) -> None:
+                    description: str, author: str | None = None) -> None:
+        """Правка виробу. author=None лишає автора як був (старі виклики)."""
         item = require_item_editable(self.repos, user, item_id)
         code, name = self._validate_item(code, name)
+        author = item.author if author is None else self._validate_author(author)
         self._check_code_free(code, own_id=item_id)
         # discipline не показується в інтерфейсі, тому зберігається як було.
-        self.repos.items.update(item_id, code, name, item.discipline, description)
+        self.repos.items.update(item_id, code, name, item.discipline, description, author)
 
     def delete_item(self, user: User, item_id: int) -> None:
         """Видаляє виріб.

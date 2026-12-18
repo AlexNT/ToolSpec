@@ -74,7 +74,7 @@ import re
 
 from .database import POSTGRES, Database, DatabaseError
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -172,6 +172,11 @@ _MIGRATIONS = {
     # catalog_parts, тож REFERENCES працює і в новій базі, і тут). Наявні
     # позиції лишаються без групи, розкладає їх адміністратор.
     13: ["ALTER TABLE catalog_parts ADD COLUMN group_id INTEGER REFERENCES part_groups(id)"],
+    # v14: автор виробу окремо від того, хто його вніс (прохання Oleksii
+    # 18.12.2026: це можуть бути різні люди). Довільний текст, бо автор не
+    # обов'язково є користувачем програми. Наявні вироби лишаються з
+    # порожнім автором: підставляти created_by означало б вгадувати.
+    14: ["ALTER TABLE items ADD COLUMN author VARCHAR(200) NOT NULL DEFAULT ''"],
 }
 
 _TABLES = [
@@ -215,7 +220,8 @@ _TABLES = [
         created_at VARCHAR(32) NOT NULL,
         created_by INTEGER REFERENCES users(id),
         edit_locked INTEGER NOT NULL DEFAULT 0,
-        folder_id INTEGER REFERENCES folders(id)
+        folder_id INTEGER REFERENCES folders(id),
+        author VARCHAR(200) NOT NULL DEFAULT ''
     )
     """,
     """

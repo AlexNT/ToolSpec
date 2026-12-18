@@ -301,3 +301,42 @@ def test_migration_v13_adds_groups(tmp_path):
     assert repos.part_groups.list_all() == []
     assert [(p.name, p.group_id) for p in repos.parts.list()] == [("Гвинт", None)]
     repos.db.close()
+
+
+# ---- копіювання позиції (18.12.2026) ----
+
+def test_copy_part_keeps_fields_and_shares_photo(services, admin, photo_file):
+    services.part_groups.create(admin, "Кріплення")
+    group_id = services.part_groups.choices()[0][0]
+    source = services.parts.propose(admin, name="Гвинт М3х25", unit="шт",
+                                    unit_price_cents=120, url="https://example.com/m3",
+                                    note="нерж.", group_id=group_id)
+    services.parts.set_photo(admin, source.id, photo_file.read_bytes(), ".png")
+    source = services.parts.get(source.id)
+
+    assert services.parts.copy_name(source.id) == "Гвинт М3х25 (копія)"
+    copy = services.parts.copy(admin, source.id)
+    assert copy.name == "Гвинт М3х25 (копія)" and not copy.is_pending
+    assert (copy.unit_price_cents, copy.url, copy.note, copy.group_id) == (
+        120, "https://example.com/m3", "нерж.", group_id)
+    assert copy.photo_file_id == source.photo_file_id  # той самий файл, без другого запису
+    assert services.parts.copy_name(source.id) == "Гвинт М3х25 (копія 2)"
+    assert services.parts.copy(admin, source.id, name="Гвинт М3х30").name == "Гвинт М3х30"
+
+    # Прибрати фото в копії: у джерела воно лишається, запис файлу теж.
+    services.parts.set_photo(admin, copy.id, None)
+    assert services.parts.photo_bytes(services.parts.get(source.id)) == photo_file.read_bytes()
+    services.parts.delete(admin, copy.id)
+    assert services.repos.files.count() == 1
+
+
+def test_copy_part_rights_and_unique_name(services, admin, designer, viewer):
+    source = services.parts.propose(admin, name="Гайка М3")
+    copy = services.parts.copy(designer, source.id, name="Гайка М4")
+    assert copy.is_pending and copy.proposed_by == designer.id  # як пропозиція
+    with pytest.raises(AccessDenied):
+        services.parts.copy(viewer, source.id)
+    with pytest.raises(CatalogError, match="уже є"):
+        services.parts.copy(admin, source.id, name="гайка м3")
+    with pytest.raises(CatalogError):
+        services.parts.copy(admin, 999)

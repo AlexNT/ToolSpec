@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from toolspec.models import KIND_MODULE, KIND_TOOL  # noqa: E402
 from toolspec.ui.common import Session  # noqa: E402
+from toolspec.ui.items_panel import COL_ADDED_BY, COL_AUTHOR, COL_LOCK, COL_RATING  # noqa: E402
 from toolspec.ui.login_dialog import GoogleSignInDialog  # noqa: E402
 from toolspec.ui.main_window import MainWindow  # noqa: E402
 from toolspec.ui.users_dialog import UsersDialog  # noqa: E402
@@ -157,10 +158,13 @@ def test_author_column_and_lock_button(qapp, services, admin, designer):
     services.catalog.create_item(designer, "ОС-7", "Стенд")
     window = MainWindow(Session(services, admin))
     row = window.items.list.topLevelItem(0)
-    assert row.text(3) == "kostya" and row.text(4) == "відкрито"
+    # З 18.12.2026 колонка «Автор» показує items.author (вписують у формі),
+    # а не того, хто вніс виріб; тут автора не задано. «Додав» поруч.
+    assert row.text(COL_AUTHOR) == "-" and row.text(COL_ADDED_BY) == "Конструктор"
+    assert row.text(COL_LOCK) == "відкрито"
     window.items.list.setCurrentItem(row)
     window.lock_action.trigger()
-    assert window.items.list.topLevelItem(0).text(4) == "закрито"
+    assert window.items.list.topLevelItem(0).text(COL_LOCK) == "закрито"
     window.close()
     # Конструктор бачить закритий виріб лише для читання.
     window = MainWindow(Session(services, designer))
@@ -209,7 +213,9 @@ def test_new_item_dialog_has_no_revision(qapp):
     dialog = ItemDialog(folder_text="Стенди")
     dialog.code_edit.setText("ОС-5")
     dialog.name_edit.setText("Стенд")
-    assert dialog.values() == {"code": "ОС-5", "name": "Стенд", "description": ""}
+    # «Автор» у формі з 18.12.2026 (схема v14).
+    assert dialog.values() == {"code": "ОС-5", "name": "Стенд", "author": "",
+                               "description": ""}
 
 
 def test_db_settings_dialog(qapp, tmp_path):
@@ -277,7 +283,7 @@ def test_feedback_tab_rates_and_comments(qapp, services, designer, viewer, photo
     assert tab.stars.value() == 4
     row = next(window.items.list.topLevelItem(i) for i in range(window.items.list.topLevelItemCount())
                if window.items.list.topLevelItem(i).text(0) == "ОС-1")
-    assert row.text(5) == "4,0 ★ (1)"
+    assert row.text(COL_RATING) == "4,0 ★ (1)"
     tab.new_edit.setPlainText("Зручний стенд")
     tab.add_btn.click()
     assert tab.list.count() == 1 and "Зручний стенд" in tab.list.item(0).text()

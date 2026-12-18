@@ -17,15 +17,19 @@ def _to_item(row: dict) -> Item:
         description=row["description"],
         created_by=row["created_by"],
         edit_locked=bool(row["edit_locked"]),
+        author=row["author"] or "",
         author_login=row["author_login"] or "",
+        author_name=row["author_name"] or "",
+        author_email=row["author_email"] or "",
         folder_id=row["folder_id"],
     )
 
 
-# Логін автора підтягується LEFT JOIN, бо автора може не бути (created_by NULL
+# Логін, ім'я і пошта того, хто вніс виріб, підтягуються LEFT JOIN, бо автора може не бути (created_by NULL
 # у виробах, внесених без користувача, або видалений користувач).
 _SELECT = """
-    SELECT i.*, u.login AS author_login
+    SELECT i.*, u.login AS author_login, u.full_name AS author_name,
+           u.email AS author_email
     FROM items i
     LEFT JOIN users u ON u.id = i.created_by
 """
@@ -36,11 +40,12 @@ class ItemsRepo:
         self.db = db
 
     def add(self, kind: str, code: str, name: str, discipline: str,
-            description: str, user_id: int | None, folder_id: int | None = None) -> int:
+            description: str, user_id: int | None, folder_id: int | None = None,
+            author: str = "") -> int:
         return self.db.insert(
             "INSERT INTO items (kind, code, name, discipline, description, created_at,"
-            " created_by, folder_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            (kind, code, name, discipline, description, now_iso(), user_id, folder_id),
+            " created_by, folder_id, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (kind, code, name, discipline, description, now_iso(), user_id, folder_id, author),
         )
 
     def set_folder(self, item_id: int, folder_id: int | None) -> None:
@@ -53,10 +58,11 @@ class ItemsRepo:
         )
 
     def update(self, item_id: int, code: str, name: str, discipline: str,
-               description: str) -> None:
+               description: str, author: str = "") -> None:
         self.db.execute(
-            "UPDATE items SET code = ?, name = ?, discipline = ?, description = ? WHERE id = ?",
-            (code, name, discipline, description, item_id),
+            "UPDATE items SET code = ?, name = ?, discipline = ?, description = ?,"
+            " author = ? WHERE id = ?",
+            (code, name, discipline, description, author, item_id),
         )
 
     def get(self, item_id: int) -> Item | None:

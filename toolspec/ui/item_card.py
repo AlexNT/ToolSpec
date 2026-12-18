@@ -1,5 +1,9 @@
-"""Права панель: картка виробу з вкладками Загальне, Специфікація, Фото, Відео
-і Відгуки. Посилання на комплектуючі з 18.12.2026 у таблиці специфікації.
+"""Права панель: картка виробу з вкладками Загальне, Специфікація і Відео.
+Посилання на комплектуючі з 18.12.2026 у таблиці специфікації.
+З 18.12.2026 (прохання Oleksii) фото, оцінка і відгуки не окремі вкладки:
+на вкладці «Загальне» згори вниз йдуть відомості з примітками, сітка
+мініатюр (PhotosTab) і блок оцінки з коментарями (CommentsTab), розділені
+роздільниками.
 
 Ревізій з версії схеми 8 немає. Вкладки специфікації, фото і відео
 працюють з id робочої ревізії виробу (catalog.current_revision), бо в базі
@@ -10,9 +14,9 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFormLayout, QLabel, QPlainTextEdit, QPushButton, QTabWidget,
+    QFormLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -27,7 +31,13 @@ _log = logging.getLogger(__name__)
 
 
 class OverviewTab(QWidget):
-    """Відомості про виріб, ціна за специфікацією, оцінка, примітки."""
+    """Відомості про виріб, ціна за специфікацією, примітки, фото і відгуки.
+
+    Фото (self.photos) і відгуки (self.feedback) оновлює не show_item, а
+    ItemCard окремими викликами: помилка файлу фото не має лишати відомості
+    чи відгуки від попереднього виробу, і навпаки. Середню оцінку показує
+    сам блок відгуків, тому окремого рядка «Оцінка» у відомостях немає.
+    """
 
     changed = Signal()
 
@@ -36,7 +46,7 @@ class OverviewTab(QWidget):
         self.session = session
         self.item_id = 0
         self.labels = {key: QLabel() for key in (
-            "item", "folder", "author", "price", "rating",
+            "item", "folder", "author", "added_by", "price",
         )}
         for label in self.labels.values():
             label.setWordWrap(True)
@@ -51,15 +61,44 @@ class OverviewTab(QWidget):
         form.addRow("Виріб", self.labels["item"])
         form.addRow("Каталог", self.labels["folder"])
         form.addRow("Автор", self.labels["author"])
+        form.addRow("Додав", self.labels["added_by"])
         form.addRow("Опис", self.description)
         form.addRow("Ціна", self.labels["price"])
-        form.addRow("Оцінка", self.labels["rating"])
+        info = QWidget()
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        info_layout.addLayout(form)
+        info_layout.addWidget(QLabel("Примітки"))
+        info_layout.addWidget(self.notes_edit)
+        info_layout.addWidget(self.save_notes_btn)
+
+        self.photos = PhotosTab(session)
+        photos_box = QWidget()
+        photos_layout = QVBoxLayout(photos_box)
+        photos_layout.setContentsMargins(0, 0, 0, 0)
+        photos_layout.addWidget(QLabel("Фото"))
+        photos_layout.addWidget(self.photos)
+
+        self.feedback = CommentsTab(session)
+        feedback_box = QWidget()
+        feedback_layout = QVBoxLayout(feedback_box)
+        feedback_layout.setContentsMargins(0, 0, 0, 0)
+        feedback_layout.addWidget(QLabel("Оцінка і відгуки"))
+        feedback_layout.addWidget(self.feedback)
+
+        # Роздільники: людина сама вирішує, скільки місця віддати мініатюрам
+        # і відгукам. Відомості не розтягуються (коефіцієнт 0), запас ділять
+        # фото і відгуки порівну.
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.addWidget(info)
+        splitter.addWidget(photos_box)
+        splitter.addWidget(feedback_box)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 1)
+        splitter.setChildrenCollapsible(False)
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(QLabel("Примітки"))
-        layout.addWidget(self.notes_edit)
-        layout.addWidget(self.save_notes_btn)
-        layout.addStretch(1)
+        layout.addWidget(splitter)
 
         self.save_notes_btn.clicked.connect(self._save_notes)
 
@@ -79,12 +118,15 @@ class OverviewTab(QWidget):
         rev = catalog.current_revision(item_id)
         self.labels["item"].setText(f"{item.code}  {item.name}")
         self.labels["folder"].setText(services.folders.path(item.folder_id) or "поза каталогами")
-        self.labels["author"].setText(item.author_login or "-")
+        # Автор (items.author) вписують у формі виробу; «Додав» це той, хто
+        # створив запис (items.created_by), лише для читання. Це можуть бути
+        # різні люди.
+        self.labels["author"].setText(item.author or "-")
+        self.labels["added_by"].setText(item.author_full or "-")
         self.description.setText(item.description or "-")
         # Ціна рахується щоразу заново зі специфікації.
         ok, cents = guarded(self, lambda: catalog.compute_price(item_id))
         self.labels["price"].setText(f"{format_money(cents)} грн" if ok else "-")
-        self.labels["rating"].setText(services.feedback.rating_summary(item_id).text)
         self.notes_edit.setPlainText(rev.notes)
         editable = self.session.can_edit_item(item_id)
         self.notes_edit.setReadOnly(not editable)
@@ -113,14 +155,14 @@ class ItemCard(QTabWidget):
         self.revision_id = 0
         self.overview = OverviewTab(session)
         self.spec = SpecTab(session)
-        self.photos = PhotosTab(session)
+        # Фото й відгуки живуть на вкладці «Загальне»; атрибути лишились,
+        # щоб головне вікно й тести зверталися до них як раніше.
+        self.photos = self.overview.photos
+        self.comments = self.overview.feedback
         self.videos = VideosTab(session)
-        self.comments = CommentsTab(session)
         self.addTab(self.overview, "Загальне")
         self.addTab(self.spec, "Специфікація")
-        self.addTab(self.photos, "Фото")
         self.addTab(self.videos, "Відео")
-        self.addTab(self.comments, "Відгуки")
         self.spec.changed.connect(self._on_spec_changed)
         self.overview.changed.connect(self.changed)
         self.comments.changed.connect(self._on_feedback_changed)
@@ -133,8 +175,8 @@ class ItemCard(QTabWidget):
         rev_id = self.revision_id
         # Кожна вкладка оновлюється окремо: помилка в одній (наприклад, фото
         # недоступні, бо на цьому ПК не задано папку Диска) не має лишати
-        # інші показувати попередній виріб. 16.12.2026 саме так вкладка
-        # «Відгуки» лишалась вимкненою: до неї черга не доходила.
+        # інші показувати попередній виріб. 16.12.2026 саме так блок
+        # відгуків лишався вимкненим: до нього черга не доходила.
         for update in (
             lambda: self.overview.show_item(item_id),
             lambda: self.spec.show_revision(rev_id, editable),
@@ -157,6 +199,6 @@ class ItemCard(QTabWidget):
         self.changed.emit()
 
     def _on_feedback_changed(self) -> None:
-        # Нова оцінка змінює середню на вкладці «Загальне» і в таблиці виробів.
-        self.overview.show_item(self.item_id)
+        # Середню в самому блоці відгуків він оновлює сам; назовні сигнал
+        # потрібен для колонки «Оцінка» в таблиці виробів.
         self.changed.emit()

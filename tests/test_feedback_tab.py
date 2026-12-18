@@ -1,4 +1,7 @@
-"""Вкладка «Відгуки» в картці виробу: коли можна оцінити і коментувати.
+"""Блок оцінки й відгуків у картці виробу: коли можна оцінити і коментувати.
+
+З 18.12.2026 блок лежить на вкладці «Загальне» (окремої вкладки «Відгуки»
+немає), window.card.comments вказує на нього.
 
 Помилка 16.12.2026 (ПК ZephyrEU00P): у toolspec.json не було задано папки
 фото (`files_root`), вкладка «Фото» кидала FileStoreError посеред
@@ -108,4 +111,20 @@ def test_hint_when_nothing_selected(qapp, services, viewer):
     assert tab.item_id == 0
     assert not tab.stars.isEnabled()
     assert "ліворуч" in tab.summary_label.text()
+    window.close()
+
+
+def test_feedback_on_overview_tab(qapp, services, designer, photo_file):
+    """Оцінка й відгуки на вкладці «Загальне», окремої вкладки немає (18.12.2026)."""
+    item = _item_with_photo(services, designer, photo_file)
+    window = MainWindow(Session(services, designer))
+    window.items.reload(item.id)
+    card = window.card
+    assert card.comments is card.overview.feedback
+    assert card.overview.isAncestorOf(card.comments)
+    assert "Відгуки" not in [card.tabText(i) for i in range(card.count())]
+    # Оцінка зірками з «Загальне» змінює середню в блоці і в таблиці виробів.
+    card.comments.stars.rated.emit(4)
+    assert services.feedback.my_rating(designer, item.id) == 4
+    assert "4" in card.comments.summary_label.text()
     window.close()

@@ -15,11 +15,15 @@ from PySide6.QtWidgets import (
 from ..models import RatingSummary
 from .common import Session
 
-HEADERS = ["Позначення", "Назва", "Каталог", "Автор", "Редагування", "Оцінка"]
+# «Автор» це items.author (вписують у формі виробу), «Додав» той, хто створив
+# запис (users через items.created_by). З 18.12.2026 це різні колонки, бо
+# це можуть бути різні люди (прохання Oleksii).
+HEADERS = ["Позначення", "Назва", "Каталог", "Автор", "Додав", "Редагування", "Оцінка"]
 COL_FOLDER = 2
 COL_AUTHOR = 3
-COL_LOCK = 4
-COL_RATING = 5
+COL_ADDED_BY = 4
+COL_LOCK = 5
+COL_RATING = 6
 
 
 class ItemsPanel(QWidget):
@@ -77,7 +81,8 @@ class ItemsPanel(QWidget):
                 paths[item.folder_id] = services.folders.path(item.folder_id)
             row = QTreeWidgetItem([
                 item.code, item.name, paths[item.folder_id] or "-",
-                item.author_login or "-",
+                item.author or "-",
+                item.author_display or "-",
                 "закрито" if item.edit_locked else "відкрито",
                 ratings.get(item.id, RatingSummary()).text,
             ])
@@ -85,7 +90,7 @@ class ItemsPanel(QWidget):
             self.list.addTopLevelItem(row)
             if item.id == keep:
                 selected = row
-        for col in (0, COL_FOLDER, COL_AUTHOR, COL_LOCK, COL_RATING):
+        for col in (0, COL_FOLDER, COL_AUTHOR, COL_ADDED_BY, COL_LOCK, COL_RATING):
             self.list.resizeColumnToContents(col)
         if selected is not None:
             self.list.setCurrentItem(selected)

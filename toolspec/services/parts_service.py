@@ -24,6 +24,16 @@
 підпапці PARTS_PHOTO_DIR під назвою позиції. Ставить і прибирає фото той,
 хто може правити позицію: адміністратор будь-яку, конструктор лише свою
 пропозицію, поки її не схвалили.
+
+Копія позиції (18.12.2026, прохання Oleksii): нова позиція з тими самими
+типом, одиницею, ціною, посиланням, приміткою, групою і фото, але під
+іншою назвою (назва унікальна, тож «(копія)» за замовчуванням). Права як
+у нової позиції: від адміністратора схвалена, від конструктора чекає.
+Фото не копіюється файлом: копія посилається на той самий рядок files.
+Це безпечно, бо рядок files прибирає лише delete_orphans, коли на нього
+не посилається вже жодна позиція, фото чи відео, а самі файли в спільній
+папці програма не видаляє ніколи. Заміна чи прибирання фото однієї
+позиції міняє лише її photo_file_id і не чіпає іншу.
 """
 
 from __future__ import annotations
@@ -34,6 +44,9 @@ from .guards import CatalogError
 from .media_limits import check_photo
 from .media_service import MediaService
 from .permissions import AccessDenied, can_moderate_parts, require_edit
+
+# Приписка до назви копії. Друга і далі копії отримують номер: «(копія 2)».
+COPY_SUFFIX = "копія"
 
 # Підпапка спільної папки для фото позицій каталогу. Підкреслення на
 # початку, як у «_налаштування»: її видно окремо від каталогів виробів.
@@ -115,6 +128,49 @@ class PartsService:
         status = PART_APPROVED if can_moderate_parts(user) else PART_PENDING
         part_id = self.repos.parts.add(status, user.id, **self._validate(fields))
         return self.get(part_id)
+
+    def copy_name(self, part_id: int) -> str:
+        """Вільна назва для копії: «<назва> (копія)», далі «(копія 2)», «(копія 3)»...
+
+        Зайнятість перевіряється так само, як у _validate: без регістру і
+        серед усіх позицій, включно з тими, що чекають схвалення.
+        """
+        base = self.get(part_id).name
+        taken = {p.name.lower() for p in self.repos.parts.list()}
+        number = 1
+        while True:
+            tail = COPY_SUFFIX if number == 1 else f"{COPY_SUFFIX} {number}"
+            candidate = f"{base} ({tail})"
+            if candidate.lower() not in taken:
+                return candidate
+            number += 1
+
+    def copy(self, user: User, part_id: int, **fields) -> CatalogPart:
+        """Нова позиція на основі наявної part_id.
+
+        fields перекривають скопійовані значення; зазвичай це name і group_id
+        з форми. Без name береться copy_name. Фото копія отримує те саме
+        (photo_file_id), пояснення в описі модуля. Схвалення і автор у копії
+        свої: від того, хто копіює, а не від джерела.
+        Помилки: AccessDenied (роль «Перегляд»), CatalogError (немає джерела,
+        назва зайнята чи порожня, немає групи).
+        """
+        require_edit(user)
+        source = self.get(part_id)
+        values = {
+            "line_type": source.line_type, "unit": source.unit,
+            "unit_price_cents": source.unit_price_cents, "url": source.url,
+            "note": source.note, "group_id": source.group_id,
+        }
+        values.update(fields)
+        if "name" not in values:
+            values["name"] = self.copy_name(part_id)
+        status = PART_APPROVED if can_moderate_parts(user) else PART_PENDING
+        with self.repos.db.transaction():
+            new_id = self.repos.parts.add(status, user.id, **self._validate(values))
+            if source.photo_file_id is not None:
+                self.repos.parts.set_photo(new_id, source.photo_file_id)
+        return self.get(new_id)
 
     def approve(self, user: User, part_id: int) -> None:
         self._require_moderator(user)

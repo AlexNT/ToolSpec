@@ -15,6 +15,11 @@ part_photo.py.
 Групи і підгрупи (v13): дерево ліворуч (part_groups_panel.py) фільтрує
 таблицю, у формі позиції є список «Група». Нова позиція за замовчуванням
 потрапляє в групу, вибрану в дереві.
+
+Копіювання (18.12.2026): кнопка «Копіювати» і пункт контекстного меню
+таблиці відкривають форму нової позиції з назвою «<назва> (копія)», групою
+і фото вибраної. Запис через PartsService.copy, права ті самі, що в
+«Додати»/«Запропонувати».
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
 
@@ -115,6 +120,13 @@ def propose_part(session: Session, parent, name: str = "",
         session.user, **dialog.values()))
     if not ok:
         return None
+    return _after_create(session, parent, part, dialog)
+
+
+def _after_create(session: Session, parent, part: CatalogPart,
+                  dialog: PartEditDialog) -> CatalogPart:
+    """Спільний кінець створення і копіювання: фото з форми і пояснення
+    конструкторові, що позиція чекає схвалення."""
     _apply_photo(session, parent, part.id, dialog)
     if part.is_pending:
         QMessageBox.information(
@@ -122,6 +134,29 @@ def propose_part(session: Session, parent, name: str = "",
             f"Позицію «{part.name}» надіслано адміністратору на схвалення. Після"
             " схвалення вона з'явиться в списку назв.")
     return session.services.parts.get(part.id)
+
+
+def copy_part(session: Session, parent, source: CatalogPart,
+              photo: bytes = b"") -> CatalogPart | None:
+    """Форма копії позиції source і запис через PartsService.copy.
+
+    photo: байти фото джерела лише для показу у формі. Якщо фото у формі
+    не чіпали, копія посилається на той самий файл, що й джерело (без
+    повторного запису в папку Диска); якщо змінили чи прибрали, зміна
+    стосується лише копії. Повертає нову позицію або None.
+    """
+    parts = session.services.parts
+    dialog = PartEditDialog(name=parts.copy_name(source.id), photo=photo, parent=parent,
+                            groups=session.services.part_groups.choices(),
+                            group_id=source.group_id)
+    dialog.setWindowTitle(f"Копія позиції «{source.name}»")
+    dialog.name_edit.selectAll()  # назву майже завжди міняють: одразу під заміну
+    if not dialog.exec():
+        return None
+    ok, part = guarded(parent, lambda: parts.copy(session.user, source.id, **dialog.values()))
+    if not ok:
+        return None
+    return _after_create(session, parent, part, dialog)
 
 
 _HEADERS = ["Назва", "Група", "Фото", "Стан", "Вніс"]
@@ -151,12 +186,14 @@ class PartsDialog(QDialog):
         # Адміністратор додає одразу в каталог, конструктор лише пропонує.
         self.add_btn = QPushButton("Додати" if self.moderator else "Запропонувати")
         self.edit_btn = QPushButton("Змінити")
+        self.copy_btn = QPushButton("Копіювати")
         self.approve_btn = QPushButton("Схвалити")
         self.delete_btn = QPushButton("Видалити" if self.moderator else "Відкликати пропозицію")
         close_btn = QPushButton("Закрити")
         self.edit_btn.setVisible(self.moderator)
         self.approve_btn.setVisible(self.moderator)
         self.add_btn.setVisible(session.can_edit)
+        self.copy_btn.setVisible(session.can_edit)
         self.delete_btn.setVisible(session.can_edit)
 
         hint = QLabel(
@@ -164,7 +201,7 @@ class PartsDialog(QDialog):
             " після схвалення адміністратором.")
         hint.setWordWrap(True)
         buttons = QHBoxLayout()
-        for btn in (self.add_btn, self.edit_btn, self.approve_btn, self.delete_btn):
+        for btn in (self.add_btn, self.copy_btn, self.edit_btn, self.approve_btn, self.delete_btn):
             buttons.addWidget(btn)
         buttons.addStretch(1)
         buttons.addWidget(close_btn)
@@ -193,11 +230,15 @@ class PartsDialog(QDialog):
         self.table.itemSelectionChanged.connect(self._show_preview)
         self.add_btn.clicked.connect(self._add)
         self.edit_btn.clicked.connect(self._edit)
+        self.copy_btn.clicked.connect(self._copy)
         self.approve_btn.clicked.connect(self._approve)
         self.delete_btn.clicked.connect(self._delete)
         close_btn.clicked.connect(self.accept)
         if self.moderator:
             self.table.doubleClicked.connect(self._edit)
+        if session.can_edit:
+            self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.table.customContextMenuRequested.connect(self._context_menu)
         self.resize(1100, 520)
         self._fill()
 
@@ -284,6 +325,31 @@ class PartsDialog(QDialog):
             if ok:
                 _apply_photo(self.session, self, part.id, dialog)
                 self._fill(part.id)
+
+    def _copy(self, *_args) -> None:
+        part = self._current()
+        if part is None or not self.session.can_edit:
+            return
+        new = copy_part(self.session, self, part, self._photo_bytes(part))
+        if new is not None:
+            self._fill(new.id)
+
+    def build_context_menu(self) -> QMenu:
+        """Контекстне меню таблиці. Окремо від показу, щоб тести бачили пункти."""
+        menu = QMenu(self)
+        has_part = self._current() is not None
+        menu.addAction("Копіювати", self._copy).setEnabled(has_part)
+        if self.moderator:
+            menu.addAction("Змінити", self._edit).setEnabled(has_part)
+        return menu
+
+    def _context_menu(self, pos) -> None:
+        row = self.table.rowAt(pos.y())
+        if row >= 0:
+            self.table.selectRow(row)  # меню стосується рядка під курсором
+        menu = self.build_context_menu()
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+        menu.deleteLater()
 
     def _approve(self) -> None:
         part = self._current()

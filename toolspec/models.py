@@ -75,8 +75,31 @@ class Item:
     description: str
     created_by: int | None = None   # id автора
     edit_locked: bool = False       # редагування закрив адміністратор
-    author_login: str = ""          # логін автора, лише для показу (JOIN з users)
+    # Автор (конструктор) і той, хто вніс виріб, можуть бути різними людьми.
+    author: str = ""                # автор виробу, довільний текст (items.author, v14)
+    # Хто створив запис (users через created_by), лише для показу:
+    author_login: str = ""          # логін, службовий після входу через Google
+    author_name: str = ""           # повне ім'я з users.full_name
+    author_email: str = ""          # пошта
     folder_id: int | None = None    # каталог; None означає «поза каталогами»
+
+    @property
+    def author_display(self) -> str:
+        """Як назвати того, хто вніс виріб: ім'я, інакше пошта, інакше логін.
+
+        Логін у записах, створених входом через Google, службовий, тому він
+        останній. Порожній рядок, якщо автора немає (created_by NULL або
+        користувача видалено).
+        """
+        return self.author_name or self.author_email or self.author_login
+
+    @property
+    def author_full(self) -> str:
+        """Хто вніс виріб, для картки: «Ім'я (пошта)», якщо відомі обидва."""
+        name = self.author_display
+        if self.author_email and self.author_email != name:
+            return f"{name} ({self.author_email})"
+        return name
 
 
 @dataclass

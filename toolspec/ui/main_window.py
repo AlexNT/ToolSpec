@@ -69,7 +69,7 @@ class MainWindow(QMainWindow):
 
         self.folders.folder_selected.connect(self.items.set_folder)
         self.items.item_selected.connect(self._on_item)
-        # Оцінка могла змінитись на вкладці «Відгуки»: оновити колонку в таблиці.
+        # Оцінка могла змінитись у блоці відгуків на вкладці «Загальне»: оновити колонку в таблиці.
         self.card.changed.connect(self.items.refresh_ratings)
 
         self.status_label = QLabel()
@@ -182,7 +182,10 @@ class MainWindow(QMainWindow):
     def _new_item(self) -> None:
         """Новий виріб потрапляє в каталог, вибраний ліворуч («Усі вироби»: поза каталогами)."""
         folder_id = self.folders.current_folder_id()
-        dialog = ItemDialog(folder_text=self.session.services.folders.path(folder_id), parent=self)
+        user = self.session.user
+        dialog = ItemDialog(folder_text=self.session.services.folders.path(folder_id),
+                            default_author=user.full_name or user.email or user.login,
+                            parent=self)
         if dialog.exec():
             ok, item = guarded(self, lambda: self.session.services.catalog.create_item(
                 self.session.user, folder_id=folder_id, **dialog.values()))
