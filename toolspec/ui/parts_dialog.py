@@ -6,60 +6,145 @@
 список і може лише запропонувати нову позицію або відкликати свою
 пропозицію, поки її не схвалили. Усі правила перевіряє
 services/parts_service.py, тут лише кнопки.
+
+Форма позиції з 18.12.2026 (прохання Oleksii) має лише назву і фото
+деталі. Ціна, посилання, тип, одиниця і примітка задаються в самому
+рядку специфікації (spec_line_dialog.py).
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..models import LINE_TYPE_LABELS, PART_STATUS_LABELS, CatalogPart, format_money, parse_money
+from ..models import PART_STATUS_LABELS, CatalogPart
+from ..services.media_limits import PHOTO_SUFFIXES, check_photo, read_checked
 from ..services.permissions import can_moderate_parts
-from .common import Session, confirm, guarded
-from .dialogs import _FormDialog, _combo
+from .common import USER_ERRORS, Session, confirm, guarded
+from .dialogs import _FormDialog
+from .photos_tab import clipboard_photo
+
+# Розмір місця під фото в пікселях: досить, щоб упізнати деталь, і форма
+# не розростається на півекрана.
+_PREVIEW_W, _PREVIEW_H = 320, 240
+
+
+def _show_photo(label: QLabel, data: bytes, empty_text: str = "Фото немає") -> None:
+    """Показує байти картинки в label, вписуючи в розмір; порожні дані дають текст."""
+    pixmap = QPixmap()
+    if data and pixmap.loadFromData(data):
+        label.setPixmap(pixmap.scaled(_PREVIEW_W, _PREVIEW_H,
+                                      Qt.AspectRatioMode.KeepAspectRatio,
+                                      Qt.TransformationMode.SmoothTransformation))
+    else:
+        label.setPixmap(QPixmap())
+        label.setText(empty_text if not data else "Файл не схожий на зображення")
 
 
 class PartEditDialog(_FormDialog):
-    """Нова позиція (part=None) або правка наявної. values() для PartsService.
+    """Нова позиція (part=None) або правка наявної: назва і фото деталі.
 
     name: початкова назва нової позиції, наприклад те, що людина вже
     набрала в полі назви рядка специфікації.
+    photo: байти наявного фото для показу (читає викликач через сервіс).
+    values() дає поля для PartsService, photo_change() нове фото або None,
+    якщо фото не чіпали.
     """
 
-    def __init__(self, part: CatalogPart | None = None, name: str = "", parent=None):
+    def __init__(self, part: CatalogPart | None = None, name: str = "", photo: bytes = b"",
+                 parent=None):
         super().__init__("Позиція комплектації", parent)
         self.name_edit = QLineEdit(part.name if part else name)
-        self.type_combo = _combo(LINE_TYPE_LABELS, part.line_type if part else "purchased")
-        self.unit_edit = QLineEdit(part.unit if part else "шт")
-        self.price_edit = QLineEdit(format_money(part.unit_price_cents) if part else "0,00")
-        self.url_edit = QLineEdit(part.url if part else "")
-        self.url_edit.setPlaceholderText("https://...")
-        self.note_edit = QLineEdit(part.note if part else "")
+        self.photo_label = QLabel()
+        self.photo_label.setFixedSize(_PREVIEW_W, _PREVIEW_H)
+        self.photo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.photo_label.setFrameShape(QLabel.Shape.StyledPanel)
+        self.file_btn = QPushButton("Вибрати файл...")
+        self.paste_btn = QPushButton("Вставити з буфера")
+        self.clear_btn = QPushButton("Прибрати фото")
+        # (байти, розширення) нового фото; (None, "") означає «прибрати».
+        self._photo_change: tuple[bytes | None, str] | None = None
+        self._has_photo = bool(photo)
+
+        photo_buttons = QHBoxLayout()
+        for btn in (self.file_btn, self.paste_btn, self.clear_btn):
+            photo_buttons.addWidget(btn)
+        photo_buttons.addStretch(1)
+        photo_box = QWidget()
+        photo_layout = QVBoxLayout(photo_box)
+        photo_layout.setContentsMargins(0, 0, 0, 0)
+        photo_layout.addWidget(self.photo_label)
+        photo_layout.addLayout(photo_buttons)
+
         self.form.addRow("Назва", self.name_edit)
-        self.form.addRow("Тип", self.type_combo)
-        self.form.addRow("Одиниця", self.unit_edit)
-        self.form.addRow("Ціна за од., грн", self.price_edit)
-        self.form.addRow("Посилання", self.url_edit)
-        self.form.addRow("Примітка", self.note_edit)
-        self.resize(480, 260)
+        self.form.addRow("Фото деталі", photo_box)
+        _show_photo(self.photo_label, photo)
+        self.clear_btn.setEnabled(self._has_photo)
+
+        self.file_btn.clicked.connect(self._choose_file)
+        self.paste_btn.clicked.connect(self.paste)
+        self.clear_btn.clicked.connect(self.clear_photo)
 
     def values(self) -> dict:
-        """ValueError, якщо ціна не число."""
-        try:
-            price = parse_money(self.price_edit.text())
-        except ValueError:
-            raise ValueError("Ціна має бути числом, наприклад 12,50") from None
-        return {
-            "name": self.name_edit.text(),
-            "line_type": self.type_combo.currentData(),
-            "unit": self.unit_edit.text(),
-            "unit_price_cents": price,
-            "url": self.url_edit.text(),
-            "note": self.note_edit.text(),
-        }
+        return {"name": self.name_edit.text()}
+
+    def photo_change(self) -> tuple[bytes | None, str] | None:
+        """None: фото не змінювали. (None, ""): прибрати. (байти, ".png"): нове."""
+        return self._photo_change
+
+    def set_photo(self, data: bytes, suffix: str) -> None:
+        """Нове фото з файлу чи буфера; формат і розмір перевіряються одразу,
+        щоб людина дізналась про відмову до «Зберегти»."""
+        check_photo(suffix, len(data))
+        self._photo_change = (data, suffix.lower())
+        self._has_photo = True
+        _show_photo(self.photo_label, data)
+        self.clear_btn.setEnabled(True)
+
+    def _choose_file(self) -> None:
+        patterns = " ".join(f"*{s}" for s in sorted(PHOTO_SUFFIXES))
+        path, _ = QFileDialog.getOpenFileName(self, "Фото деталі", "",
+                                              f"Зображення ({patterns})")
+        if path:
+            guarded(self, lambda: self.set_photo(read_checked(Path(path), check_photo),
+                                                 Path(path).suffix))
+
+    def paste(self) -> bool:
+        """Фото з буфера: знімок екрана, картинка з браузера або файл з Провідника."""
+        found = clipboard_photo()
+        if found is None:
+            QMessageBox.information(self, "ToolSpec", "У буфері обміну немає зображення")
+            return False
+        if isinstance(found, Path):
+            ok, _ = guarded(self, lambda: self.set_photo(read_checked(found, check_photo),
+                                                         found.suffix))
+        else:
+            ok, _ = guarded(self, lambda: self.set_photo(*found))
+        return ok
+
+    def clear_photo(self, *_args) -> None:
+        """Позначає, що фото треба прибрати (запишеться після «Зберегти»)."""
+        self._photo_change = (None, "")
+        self._has_photo = False
+        _show_photo(self.photo_label, b"")
+        self.clear_btn.setEnabled(False)
+
+
+def _apply_photo(session: Session, parent, part_id: int, dialog: PartEditDialog) -> bool:
+    """Записує зміну фото з форми, якщо вона є. False, якщо сервіс відмовив."""
+    change = dialog.photo_change()
+    if change is None:
+        return True
+    data, suffix = change
+    ok, _ = guarded(parent, lambda: session.services.parts.set_photo(
+        session.user, part_id, data, suffix or ".png"))
+    return ok
 
 
 def propose_part(session: Session, parent, name: str = "") -> CatalogPart | None:
@@ -67,22 +152,28 @@ def propose_part(session: Session, parent, name: str = "") -> CatalogPart | None
     діалогу рядка специфікації.
 
     Повертає створену позицію або None (скасовано чи помилка). Якщо позиція
-    чекає схвалення, людині пояснюється, що вибрати її поки не можна.
+    чекає схвалення, людині пояснюється, що вибрати її поки не можна. Фото
+    пишеться вже після створення позиції: якщо його не вдалось зберегти
+    (наприклад, немає папки Диска), позиція лишається без фото, і людина
+    бачить чому.
     """
     dialog = PartEditDialog(name=name, parent=parent)
     if not dialog.exec():
         return None
     ok, part = guarded(parent, lambda: session.services.parts.propose(
         session.user, **dialog.values()))
-    if ok and part.is_pending:
+    if not ok:
+        return None
+    _apply_photo(session, parent, part.id, dialog)
+    if part.is_pending:
         QMessageBox.information(
             parent, "ToolSpec",
             f"Позицію «{part.name}» надіслано адміністратору на схвалення. Після"
             " схвалення вона з'явиться в списку назв.")
-    return part if ok else None
+    return session.services.parts.get(part.id)
 
 
-_HEADERS = ["Назва", "Тип", "Од.", "Ціна", "Посилання", "Стан", "Вніс"]
+_HEADERS = ["Назва", "Фото", "Стан", "Вніс"]
 
 
 class PartsDialog(QDialog):
@@ -101,6 +192,12 @@ class PartsDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # Фото вибраної позиції праворуч від таблиці.
+        self.preview = QLabel()
+        self.preview.setFixedSize(_PREVIEW_W, _PREVIEW_H)
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setFrameShape(QLabel.Shape.StyledPanel)
+        self.preview.setWordWrap(True)
 
         # Адміністратор додає одразу в каталог, конструктор лише пропонує.
         self.add_btn = QPushButton("Додати" if self.moderator else "Запропонувати")
@@ -122,13 +219,17 @@ class PartsDialog(QDialog):
             buttons.addWidget(btn)
         buttons.addStretch(1)
         buttons.addWidget(close_btn)
+        middle = QHBoxLayout()
+        middle.addWidget(self.table, 1)
+        middle.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignTop)
         layout = QVBoxLayout(self)
         layout.addWidget(self.filter_edit)
-        layout.addWidget(self.table)
+        layout.addLayout(middle)
         layout.addWidget(hint)
         layout.addLayout(buttons)
 
         self.filter_edit.textChanged.connect(self._apply_filter)
+        self.table.itemSelectionChanged.connect(self._show_preview)
         self.add_btn.clicked.connect(self._add)
         self.edit_btn.clicked.connect(self._edit)
         self.approve_btn.clicked.connect(self._approve)
@@ -144,8 +245,7 @@ class PartsDialog(QDialog):
         self.table.setRowCount(len(self.parts))
         for row, part in enumerate(self.parts):
             values = (
-                part.name, LINE_TYPE_LABELS.get(part.line_type, part.line_type), part.unit,
-                format_money(part.unit_price_cents), part.url,
+                part.name, "так" if part.photo_file_id is not None else "-",
                 PART_STATUS_LABELS.get(part.status, part.status), part.proposer_login,
             )
             for col, text in enumerate(values):
@@ -156,6 +256,7 @@ class PartsDialog(QDialog):
                 self.table.selectRow(row)
         self.table.resizeColumnsToContents()
         self._apply_filter(self.filter_edit.text())
+        self._show_preview()
 
     def _apply_filter(self, text: str) -> None:
         """Ховає рядки, де назва не містить введеного (без урахування регістру)."""
@@ -167,6 +268,27 @@ class PartsDialog(QDialog):
         row = self.table.currentRow()
         return self.parts[row] if 0 <= row < len(self.parts) else None
 
+    def _photo_bytes(self, part: CatalogPart) -> bytes:
+        """Фото позиції або b"" з причиною в журналі: недоступна папка Диска
+        не має заважати працювати з назвами."""
+        try:
+            return self.session.services.parts.photo_bytes(part)
+        except USER_ERRORS as exc:
+            self.preview.setToolTip(str(exc))
+            return b""
+
+    def _show_preview(self) -> None:
+        part = self._current()
+        self.preview.setToolTip("")
+        if part is None:
+            _show_photo(self.preview, b"", "Виберіть позицію")
+            return
+        data = self._photo_bytes(part)
+        if part.photo_file_id is not None and not data:
+            _show_photo(self.preview, b"", "Фото недоступне: " + self.preview.toolTip())
+        else:
+            _show_photo(self.preview, data)
+
     def _add(self) -> None:
         part = propose_part(self.session, self, self.filter_edit.text().strip())
         if part is not None:
@@ -176,11 +298,12 @@ class PartsDialog(QDialog):
         part = self._current()
         if part is None or not self.moderator:
             return
-        dialog = PartEditDialog(part, parent=self)
+        dialog = PartEditDialog(part, photo=self._photo_bytes(part), parent=self)
         if dialog.exec():
             ok, _ = guarded(self, lambda: self.session.services.parts.update(
                 self.session.user, part.id, **dialog.values()))
             if ok:
+                _apply_photo(self.session, self, part.id, dialog)
                 self._fill(part.id)
 
     def _approve(self) -> None:

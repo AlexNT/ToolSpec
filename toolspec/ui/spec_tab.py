@@ -1,4 +1,9 @@
-"""Вкладки картки виробу: специфікація і посилання на комплектуючі.
+"""Вкладка «Специфікація» картки виробу.
+
+Посилання на комплектуючі з 18.12.2026 (прохання Oleksii) видно прямо в
+таблиці, колонка «Посилання»: подвійний клік по ній відкриває адресу в
+браузері, по будь-якій іншій колонці відкриває рядок на правку. Окремої
+вкладки «Посилання» більше немає.
 
 Колонка «Позначення» з 18.12.2026 показується лише тоді, коли хоч один
 рядок виробу має позначення зі старих часів: нові рядки його не мають
@@ -10,8 +15,8 @@ from __future__ import annotations
 from PySide6.QtCore import QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..models import LINE_TYPE_LABELS, SpecLine, format_money
@@ -20,6 +25,7 @@ from .spec_line_dialog import SpecLineDialog
 
 _HEADERS = ["№", "Позначення", "Назва", "Тип", "К-сть", "Од.", "Ціна", "Сума", "Бухг.",
             "Посилання", "Примітка"]
+_URL_COL = _HEADERS.index("Посилання")
 
 
 def _cell(text: str, line_id: int | None = None) -> QTableWidgetItem:
@@ -68,7 +74,7 @@ class SpecTab(QWidget):
         self.add_btn.clicked.connect(self._add)
         self.edit_btn.clicked.connect(self._edit)
         self.delete_btn.clicked.connect(self._delete)
-        self.table.doubleClicked.connect(self._edit)
+        self.table.cellDoubleClicked.connect(self._on_double_click)
 
     def show_revision(self, revision_id: int, editable: bool) -> None:
         self.revision_id = revision_id
@@ -90,6 +96,12 @@ class SpecTab(QWidget):
             ]
             for col, text in enumerate(values):
                 self.table.setItem(row, col, _cell(text, line.id if col == 0 else None))
+            if line.url:
+                # Колір посилання з палітри: видно, що по ньому можна клікнути,
+                # і в темній темі теж.
+                url_cell = self.table.item(row, _URL_COL)
+                url_cell.setForeground(QApplication.palette().link())
+                url_cell.setToolTip("Подвійний клік відкриває посилання в браузері")
         # Колонка 1 «Позначення»: лише для старих рядків, де воно заповнене.
         self.table.setColumnHidden(1, not any(line.designation for line in lines))
         self.table.resizeColumnsToContents()
@@ -102,6 +114,15 @@ class SpecTab(QWidget):
             return None
         line_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         return self.session.services.repos.spec.get_line(line_id)
+
+    def _on_double_click(self, row: int, col: int) -> None:
+        """Клік по заповненому посиланню відкриває браузер, решта відкриває правку."""
+        url = self.table.item(row, _URL_COL).text() if col == _URL_COL else ""
+        if url:
+            # Сервіс пропускає лише http(s), тож file:// чи запуск програм тут неможливі.
+            QDesktopServices.openUrl(QUrl(url))
+        else:
+            self._edit()
 
     def _add(self) -> None:
         dialog = SpecLineDialog(self.session, parent=self)
@@ -133,34 +154,3 @@ class SpecTab(QWidget):
         if ok:
             self._fill()
             self.changed.emit()
-
-
-class LinksTab(QWidget):
-    """Рядки специфікації, у яких є посилання. Подвійний клік відкриває браузер."""
-
-    def __init__(self, session: Session, parent=None):
-        super().__init__(parent)
-        self.session = session
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Назва", "Посилання"])
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Подвійний клік відкриває посилання в браузері"))
-        layout.addWidget(self.table)
-        self.table.cellDoubleClicked.connect(self._open)
-
-    def show_revision(self, revision_id: int) -> None:
-        lines = self.session.services.spec.list_lines(revision_id) if revision_id else []
-        lines = [line for line in lines if line.url]
-        self.table.setRowCount(len(lines))
-        for row, line in enumerate(lines):
-            self.table.setItem(row, 0, _cell(line.name))
-            self.table.setItem(row, 1, _cell(line.url))
-        self.table.resizeColumnsToContents()
-
-    def _open(self, row: int, _col: int) -> None:
-        url = self.table.item(row, 1).text()
-        # Сервіс пропускає лише http(s), тож file:// чи запуск програм тут неможливі.
-        QDesktopServices.openUrl(QUrl(url))

@@ -155,3 +155,57 @@ def test_migration_v11_fills_catalog_from_spec_lines(tmp_path):
     assert [(line.designation, line.unit_price_cents) for line in lines] == [
         ("М3х25", 100), ("", 150), ("", 900)]
     repos.db.close()
+
+
+# ---- фото деталі (v12) ----
+
+def test_part_photo_set_read_replace_and_clear(services, admin, photo_file):
+    part = services.parts.propose(admin, name="Датчик струму")
+    data = photo_file.read_bytes()
+    services.parts.set_photo(admin, part.id, data, ".png")
+    part = services.parts.get(part.id)
+    assert part.photo_file_id is not None
+    assert services.parts.photo_bytes(part) == data
+    # Файл лежить в окремій підпапці спільної папки, під назвою позиції.
+    rel_path = services.repos.files.meta(part.photo_file_id)["rel_path"]
+    assert rel_path == "_комплектація/Датчик струму_1.png"
+    # Прибирання посилань на фото виробів не чіпає фото позиції.
+    assert services.repos.files.delete_orphans() == 0
+    services.parts.set_photo(admin, part.id, None)
+    part = services.parts.get(part.id)
+    assert part.photo_file_id is None and services.parts.photo_bytes(part) == b""
+    assert services.repos.files.count() == 0  # запис файлу без посилань прибрано
+
+
+def test_part_photo_rights_and_bad_file(services, admin, designer, viewer, photo_file):
+    data = photo_file.read_bytes()
+    own = services.parts.propose(designer, name="Гайка М3")
+    services.parts.set_photo(designer, own.id, data, ".png")  # своя пропозиція
+    services.parts.approve(admin, own.id)
+    with pytest.raises(AccessDenied):
+        services.parts.set_photo(designer, own.id, None)  # схвалену лише адміністратор
+    with pytest.raises(AccessDenied):
+        services.parts.set_photo(viewer, own.id, None)
+    from toolspec.services.media_limits import MediaError
+    with pytest.raises(MediaError):
+        services.parts.set_photo(admin, own.id, b"not an image", ".txt")
+    assert services.parts.get(own.id).photo_file_id is not None  # відмова нічого не зламала
+
+
+def test_delete_part_drops_photo_record(services, admin, photo_file):
+    part = services.parts.propose(admin, name="Гвинт")
+    services.parts.set_photo(admin, part.id, photo_file.read_bytes(), ".png")
+    services.parts.delete(admin, part.id)
+    assert services.repos.files.count() == 0
+
+
+def test_migration_v12_adds_photo_column(tmp_path):
+    url = f"sqlite:///{(tmp_path / 'v11.db').as_posix()}"
+    repos = open_database(url)
+    repos.db.execute("ALTER TABLE catalog_parts DROP COLUMN photo_file_id")
+    repos.db.execute("UPDATE schema_info SET version = 11")
+    repos.db.close()
+    repos = open_database(url)
+    assert repos.db.query_one("SELECT version FROM schema_info")["version"] == SCHEMA_VERSION
+    assert "photo_file_id" in repos.db.column_names("catalog_parts")
+    repos.db.close()

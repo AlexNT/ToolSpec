@@ -36,6 +36,7 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   специфікації. status: pending (запропонував конструктор, чекає
   адміністратора) або approved. Назву рядка специфікації сервіс копіює з
   позиції, а при перейменуванні позиції оновлює і рядки з цим part_id.
+  photo_file_id (v12): фото деталі, посилання на files.id або NULL.
 - files: опис вкладених файлів (фото, відео). З v6 сам файл лежить у
   спільній папці (services/file_store.py), а rel_path тримає шлях відносно
   її кореня; content тоді порожній (нульової довжини, бо колонка NOT NULL
@@ -69,7 +70,7 @@ import re
 
 from .database import POSTGRES, Database, DatabaseError
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -156,6 +157,12 @@ _MIGRATIONS = {
         ) WHERE part_id IS NULL
         """,
     ],
+    # v12: фото позиції каталогу комплектації (прохання Oleksii 18.12.2026:
+    # у формі позиції лише назва і фото). photo_file_id посилається на
+    # files.id; без REFERENCES, бо в _TABLES catalog_parts стоїть раніше за
+    # files, і в PostgreSQL посилання на ще не створену таблицю впало б.
+    # Файл не зникне з-під позиції: FilesRepo.delete_orphans його не чіпає.
+    12: ["ALTER TABLE catalog_parts ADD COLUMN photo_file_id INTEGER"],
 }
 
 _TABLES = [
@@ -243,7 +250,8 @@ _TABLES = [
         proposed_by INTEGER REFERENCES users(id),
         created_at VARCHAR(32) NOT NULL DEFAULT '',
         approved_by INTEGER REFERENCES users(id),
-        approved_at VARCHAR(32) NOT NULL DEFAULT ''
+        approved_at VARCHAR(32) NOT NULL DEFAULT '',
+        photo_file_id INTEGER
     )
     """,
     """

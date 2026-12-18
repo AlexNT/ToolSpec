@@ -24,7 +24,7 @@ def _to_part(row: dict) -> CatalogPart:
         id=row["id"], name=row["name"], line_type=row["line_type"], unit=row["unit"],
         unit_price_cents=row["unit_price_cents"], url=row["url"], note=row["note"],
         status=row["status"], proposed_by=row["proposed_by"],
-        proposer_login=row["proposer_login"],
+        proposer_login=row["proposer_login"], photo_file_id=row["photo_file_id"],
     )
 
 
@@ -68,6 +68,12 @@ class PartsRepo:
         assignments = ", ".join(f"{k} = ?" for k in values)
         self.db.execute(
             f"UPDATE catalog_parts SET {assignments} WHERE id = ?", (*values.values(), part_id)
+        )
+
+    def set_photo(self, part_id: int, file_id: int | None) -> None:
+        """Ставить або (None) прибирає фото позиції. Сам файл не видаляється."""
+        self.db.execute(
+            "UPDATE catalog_parts SET photo_file_id = ? WHERE id = ?", (file_id, part_id)
         )
 
     def approve(self, part_id: int, user_id: int) -> None:

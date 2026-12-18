@@ -15,6 +15,11 @@
 
 Видалити схвалену позицію можна лише, коли на неї не посилається жоден
 рядок специфікації: інакше рядок лишився б без джерела назви.
+
+Фото деталі (v12): одне на позицію, файл лежить у спільній папці в
+підпапці PARTS_PHOTO_DIR під назвою позиції. Ставить і прибирає фото той,
+хто може правити позицію: адміністратор будь-яку, конструктор лише свою
+пропозицію, поки її не схвалили.
 """
 
 from __future__ import annotations
@@ -22,12 +27,21 @@ from __future__ import annotations
 from ..db import Repositories
 from ..models import LINE_TYPE_LABELS, PART_APPROVED, PART_PENDING, CatalogPart, User
 from .guards import CatalogError
+from .media_limits import check_photo
+from .media_service import MediaService
 from .permissions import AccessDenied, can_moderate_parts, require_edit
+
+# Підпапка спільної папки для фото позицій каталогу. Підкреслення на
+# початку, як у «_налаштування»: її видно окремо від каталогів виробів.
+PARTS_PHOTO_DIR = "_комплектація"
 
 
 class PartsService:
-    def __init__(self, repos: Repositories):
+    def __init__(self, repos: Repositories, media: MediaService | None = None):
+        """media: звідки читати й куди писати фото деталей. None лише в
+        тестах без фото: тоді додати фото не можна."""
         self.repos = repos
+        self.media = media
 
     # ---- читання ----
 
@@ -126,7 +140,47 @@ class PartsService:
             raise CatalogError(
                 f"Позицію «{part.name}» використано в {used} рядках специфікацій, видалити не можна"
             )
-        self.repos.parts.delete(part_id)
+        with self.repos.db.transaction():
+            self.repos.parts.delete(part_id)
+            self.repos.files.delete_orphans()
+
+    # ---- фото деталі ----
+
+    def set_photo(self, user: User, part_id: int, data: bytes | None,
+                  suffix: str = ".png") -> None:
+        """Ставить фото позиції (data) або прибирає його (data=None).
+
+        Попереднє фото з бази прибирається, якщо більше ніде не потрібне;
+        файл у спільній папці лишається, як і для фото виробів.
+        Помилки: AccessDenied, MediaError (формат, розмір), FileStoreError
+        (немає папки Диска), CatalogError (позиції немає).
+        """
+        part = self.get(part_id)
+        self._require_part_editor(user, part)
+        file_id = None
+        with self.repos.db.transaction():
+            if data is not None:
+                check_photo(suffix, len(data))
+                if self.media is None:
+                    raise CatalogError("Фото деталей у цьому запуску недоступні")
+                file_id = self.media.store_bytes(data, [PARTS_PHOTO_DIR], part.name, suffix)
+            self.repos.parts.set_photo(part_id, file_id)
+            self.repos.files.delete_orphans()
+
+    def photo_bytes(self, part: CatalogPart) -> bytes:
+        """Вміст фото позиції, порожньо, якщо фото немає."""
+        if part.photo_file_id is None or self.media is None:
+            return b""
+        return self.media.file_bytes(part.photo_file_id)
+
+    def _require_part_editor(self, user: User, part: CatalogPart) -> None:
+        """Адміністратор править будь-яку позицію, конструктор лише свою пропозицію."""
+        if can_moderate_parts(user):
+            return
+        require_edit(user)
+        if not (part.is_pending and part.proposed_by == user.id):
+            raise AccessDenied(
+                "Фото схваленої чи чужої позиції каталогу може змінити лише адміністратор")
 
     @staticmethod
     def _require_moderator(user: User) -> None:

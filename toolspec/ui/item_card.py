@@ -1,5 +1,5 @@
-"""Права панель: картка виробу з вкладками Загальне, Специфікація, Фото, Відео,
-Посилання і Відгуки.
+"""Права панель: картка виробу з вкладками Загальне, Специфікація, Фото, Відео
+і Відгуки. Посилання на комплектуючі з 18.12.2026 у таблиці специфікації.
 
 Ревізій з версії схеми 8 немає. Вкладки специфікації, фото і відео
 працюють з id робочої ревізії виробу (catalog.current_revision), бо в базі
@@ -20,7 +20,7 @@ from ..models import format_money
 from .comments_tab import CommentsTab
 from .common import USER_ERRORS, Session, guarded
 from .photos_tab import PhotosTab
-from .spec_tab import LinksTab, SpecTab
+from .spec_tab import SpecTab
 from .videos_tab import VideosTab
 
 _log = logging.getLogger(__name__)
@@ -115,13 +115,11 @@ class ItemCard(QTabWidget):
         self.spec = SpecTab(session)
         self.photos = PhotosTab(session)
         self.videos = VideosTab(session)
-        self.links = LinksTab(session)
         self.comments = CommentsTab(session)
         self.addTab(self.overview, "Загальне")
         self.addTab(self.spec, "Специфікація")
         self.addTab(self.photos, "Фото")
         self.addTab(self.videos, "Відео")
-        self.addTab(self.links, "Посилання")
         self.addTab(self.comments, "Відгуки")
         self.spec.changed.connect(self._on_spec_changed)
         self.overview.changed.connect(self.changed)
@@ -142,7 +140,6 @@ class ItemCard(QTabWidget):
             lambda: self.spec.show_revision(rev_id, editable),
             lambda: self.photos.show_revision(rev_id, editable),
             lambda: self.videos.show_revision(rev_id, editable),
-            lambda: self.links.show_revision(rev_id),
             lambda: self.comments.show_item(item_id),
         ):
             try:
@@ -154,9 +151,8 @@ class ItemCard(QTabWidget):
                 _log.warning("Вкладку картки не оновлено", exc_info=True)
 
     def _on_spec_changed(self) -> None:
-        # Специфікація впливає на ціну, посилання і список деталей для фото.
+        # Специфікація впливає на ціну і список деталей для фото.
         self.overview.show_item(self.item_id)
-        self.links.show_revision(self.revision_id)
         self.photos.show_revision(self.revision_id, True)
         self.changed.emit()
 

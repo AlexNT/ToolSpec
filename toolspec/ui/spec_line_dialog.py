@@ -6,8 +6,9 @@
 немає, кнопка поруч відкриває форму нової: від адміністратора вона
 одразу потрапляє в список, від конструктора йде на схвалення.
 
-Вибір позиції підставляє її тип, одиницю, ціну і посилання; їх можна
-змінити саме для цього рядка. Старий рядок, назви якого в каталозі немає,
+Вибір позиції підставляє її тип і одиницю, а ціну й посилання лише
+непорожні (у нових позиціях їх немає, форма позиції має тільки назву і
+фото); усе це задається саме для цього рядка. Старий рядок, назви якого в каталозі немає,
 показує свою назву окремим пунктом «(немає в каталозі)»: залишити її можна,
 а змінити лише на позицію з каталогу.
 """
@@ -120,8 +121,13 @@ class SpecLineDialog(_FormDialog):
             return
         self.type_combo.setCurrentIndex(max(0, self.type_combo.findData(part.line_type)))
         self.unit_edit.setText(part.unit)
-        self.price_edit.setText(format_money(part.unit_price_cents))
-        self.url_edit.setText(part.url)
+        # Ціну й посилання з 18.12.2026 у формі позиції не вводять, вони є лише
+        # в позиціях, перенесених міграцією v11. Порожні значення не затирають
+        # уже введене в рядку.
+        if part.unit_price_cents:
+            self.price_edit.setText(format_money(part.unit_price_cents))
+        if part.url:
+            self.url_edit.setText(part.url)
 
     def _propose(self) -> None:
         typed = self.name_combo.currentText()

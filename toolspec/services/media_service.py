@@ -45,14 +45,22 @@ class MediaService:
         до запису в базу: якщо запис потім не вдасться, у папці лишиться
         зайвий файл, а не запис без файлу.
         """
+        rev = get_revision(self.repos, revision_id)
+        item = self.repos.items.get(rev.item_id)
+        return self.store_bytes(data, item_dir_parts(self.repos, rev.item_id), item.name, suffix)
+
+    def store_bytes(self, data: bytes, dir_parts: list[str], base_name: str, suffix: str) -> int:
+        """Записує вміст у спільну папку як «<dir_parts>/<base_name>_<номер>» і
+        повертає id запису files; однаковий вміст (sha256) не пишеться вдруге.
+
+        Окремо від _store_file, бо фото позицій каталогу комплектації
+        (parts_service.py) не належать жодному виробу і лежать у своїй папці.
+        """
         digest = hashlib.sha256(data).hexdigest()
         existing = self.repos.files.find(digest, len(data))
         if existing is not None:
             return existing
-        rev = get_revision(self.repos, revision_id)
-        item = self.repos.items.get(rev.item_id)
-        rel_path = self.store.save(data, item_dir_parts(self.repos, rev.item_id),
-                                   item.name, suffix)
+        rel_path = self.store.save(data, dir_parts, base_name, suffix)
         new_name = rel_path.rsplit("/", 1)[-1]
         return self.repos.files.add_external(new_name, suffix.lower(), len(data), digest,
                                              rel_path)

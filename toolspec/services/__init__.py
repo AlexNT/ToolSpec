@@ -45,13 +45,15 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
     repos = open_database(database_url, search_path)
     if legacy_files_dir is not None:
         migrate_legacy_files(repos, legacy_files_dir)
+    media = MediaService(repos, temp_dir, FileStore(files_root))
     return AppServices(
         repos=repos,
         auth=AuthService(repos),
         catalog=CatalogService(repos),
         spec=SpecService(repos),
         folders=FolderService(repos),
-        media=MediaService(repos, temp_dir, FileStore(files_root)),
+        media=media,
         feedback=FeedbackService(repos),
-        parts=PartsService(repos),
+        # Фото деталей каталогу пишуться в ту саму спільну папку, що й фото виробів.
+        parts=PartsService(repos, media),
     )

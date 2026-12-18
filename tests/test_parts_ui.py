@@ -71,17 +71,21 @@ def test_old_line_keeps_name_outside_catalog(qapp, services, admin, designer):
     assert services.repos.spec.get_line(line_id).name == "Старий резистор"
 
 
-def test_admin_adds_part_from_spec_line_dialog(qapp, services, admin, monkeypatch, no_boxes):
+def test_admin_adds_part_from_spec_line_dialog(qapp, services, admin, monkeypatch, no_boxes,
+                                               photo_file):
     def fake_exec(dialog):
         dialog.name_edit.setText("Датчик струму")
-        dialog.price_edit.setText("250")
+        dialog.set_photo(photo_file.read_bytes(), ".png")
         return True
 
     monkeypatch.setattr(PartEditDialog, "exec", fake_exec)
     dialog = SpecLineDialog(Session(services, admin))
+    dialog.price_edit.setText("250")  # уже введена ціна рядка не затирається
     dialog.propose_btn.click()
     assert dialog.name_combo.currentText() == "Датчик струму"
-    assert dialog.price_edit.text() == "250,00"
+    assert dialog.price_edit.text() == "250"
+    part = services.parts.get(dialog.name_combo.currentData())
+    assert services.parts.photo_bytes(part) == photo_file.read_bytes()
     assert not no_boxes  # адміністратору нічого не треба чекати
 
 
@@ -125,3 +129,38 @@ def test_main_window_parts_button(qapp, services, admin, designer, viewer):
     window = MainWindow(Session(services, viewer))
     assert not window.parts_action.isVisible()
     window.close()
+
+
+def test_part_edit_dialog_has_only_name_and_photo(qapp, services, admin, photo_file, no_boxes):
+    dialog = PartEditDialog()
+    labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
+              for i in range(dialog.form.rowCount())]
+    assert labels == ["Назва", "Фото деталі"]
+    assert dialog.photo_change() is None and not dialog.clear_btn.isEnabled()
+    with pytest.raises(Exception, match="Непідтримуваний формат"):
+        dialog.set_photo(b"abc", ".txt")
+    dialog.set_photo(photo_file.read_bytes(), ".PNG")
+    assert dialog.photo_change() == (photo_file.read_bytes(), ".png")
+    dialog.clear_btn.click()
+    assert dialog.photo_change() == (None, "")
+
+
+def test_parts_dialog_shows_photo_column_and_preview(qapp, services, admin):
+    # PNG з фікстури photo_file Qt не розбирає (libpng: incorrect data check),
+    # для перегляду потрібна справжня картинка.
+    from PySide6.QtGui import QImage
+    from toolspec.ui.photos_tab import image_to_png
+    image = QImage(8, 6, QImage.Format.Format_RGB32)
+    image.fill(0x3366AA)
+    with_photo = services.parts.propose(admin, name="Гвинт")
+    services.parts.set_photo(admin, with_photo.id, image_to_png(image), ".png")
+    services.parts.propose(admin, name="Шайба")
+    dialog = PartsDialog(Session(services, admin))
+    headers = [dialog.table.horizontalHeaderItem(c).text()
+               for c in range(dialog.table.columnCount())]
+    assert headers == ["Назва", "Фото", "Стан", "Вніс"]
+    assert [dialog.table.item(r, 1).text() for r in range(2)] == ["так", "-"]
+    dialog.table.selectRow(0)
+    assert not dialog.preview.pixmap().isNull()
+    dialog.table.selectRow(1)
+    assert dialog.preview.text() == "Фото немає"
