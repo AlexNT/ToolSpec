@@ -14,6 +14,7 @@ from .feedback_service import FeedbackService
 from .folder_service import FolderService
 from .legacy_files import migrate_legacy_files
 from .file_store import FileStore
+from .media_layout import MediaLayout
 from .media_service import MediaService
 from .part_group_service import PartGroupService
 from .parts_service import PartsService
@@ -36,6 +37,8 @@ class AppServices:
     rates: ExchangeRates
     # Звіти по специфікації (дані без Qt; PDF у toolspec/export/spec_pdf.py).
     reports: ReportService
+    # Перенесення фото і відео на Диску за деревом каталогів (media_layout.py).
+    layout: MediaLayout
 
     def close(self) -> None:
         self.repos.db.close()
@@ -53,10 +56,13 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
     repos = open_database(database_url, search_path)
     if legacy_files_dir is not None:
         migrate_legacy_files(repos, legacy_files_dir)
-    media = MediaService(repos, temp_dir, FileStore(files_root))
+    store = FileStore(files_root)
+    media = MediaService(repos, temp_dir, store)
     rates = ExchangeRates()
-    catalog = CatalogService(repos, rates)
-    folders = FolderService(repos)
+    # Розкладка файлів на Диску за деревом каталогів, спільна для виробів і каталогів.
+    layout = MediaLayout(repos, store)
+    catalog = CatalogService(repos, rates, layout)
+    folders = FolderService(repos, layout)
     # Фото позицій номенклатури пишуться в ту саму спільну папку, що й фото виробів.
     parts = PartsService(repos, media)
     return AppServices(
@@ -71,4 +77,5 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
         part_groups=PartGroupService(repos),
         rates=rates,
         reports=ReportService(repos, catalog, folders, media, parts, rates),
+        layout=layout,
     )

@@ -316,8 +316,11 @@ def test_main_window_shows_rate_and_uah_table(services, admin, designer, part):
     assert window.card.overview.labels["price"].text() == "207,00 грн"  # 2*2,5$*40 + 7 грн
     assert window.convert_prices_action.isEnabled()
     table = window.card.spec.table
-    assert [table.item(r, 6).text() for r in range(2)] == ["200,00", "7,00"]
-    assert [table.item(r, 7).text() for r in range(2)] == ["2,50", "-"]
+    from toolspec.ui.spec_tab import _HEADERS
+    # Колонки за назвою: з 18.12.2026 перед ними з'явилась колонка «Фото».
+    total_col, usd_col = _HEADERS.index("Сума, грн"), _HEADERS.index("Ціна, $")
+    assert [table.item(r, total_col).text() for r in range(2)] == ["200,00", "7,00"]
+    assert [table.item(r, usd_col).text() for r in range(2)] == ["2,50", "-"]
     window.close()
 
     # Помилка мережі не скидає вже відомий курс.

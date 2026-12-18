@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from ..models import ROLE_LABELS, format_rate
 from ..services.permissions import can_manage_users, can_moderate_parts
 from .common import Session, confirm, guarded
+from .media_layout_action import relocate_all_files
 from .dialogs import ItemDialog
 from .folders_panel import FolderPickDialog, FoldersPanel
 from .icons import make_icon
@@ -131,6 +132,13 @@ class MainWindow(QMainWindow):
         self.convert_prices_action = add("Перевести старі ціни в $", self._convert_prices,
                                          "dollar", False)
         self._update_convert_action()
+        # Масове розкладання фото і відео на Диску за каталогами (18.12.2026),
+        # лише адміністратор, бо це зміна даних у спільній папці.
+        self.relocate_files_action = add(
+            "Розкласти фото і відео", self._relocate_files, "move",
+            can_manage_users(self.session.user))
+        self.relocate_files_action.setToolTip(
+            "Перенести файли на Диску в папки <каталог>/<назва виробу>")
         bar.addSeparator()
         self.dark_action = add("Темна тема", self._toggle_theme, "theme")
         self.dark_action.setCheckable(True)
@@ -314,6 +322,10 @@ class MainWindow(QMainWindow):
         self._update_convert_action()
         # Ціни в картці рахуються за курсом: перемалювати відкритий виріб.
         self._show_in_card(self.items.current_item_id())
+
+    def _relocate_files(self) -> None:
+        if relocate_all_files(self, self.session):
+            self._show_in_card(self.items.current_item_id())
 
     def _update_convert_action(self) -> None:
         """Кнопка переведення видна адміністратору, поки є гривневі рядки."""

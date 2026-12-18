@@ -24,6 +24,10 @@
 Без курсу гривні для рядків у $ не рахуються: у клітинках «-», а сума
 показує, що курсу немає, замість неповного числа.
 
+Колонка «Фото» (18.12.2026, прохання Oleksii) показує мініатюру 48x36:
+фото позиції номенклатури, а без нього перше фото рядка. Читання й кеш у
+spec_thumbs.py; без фото чи з недоступним файлом клітинка порожня.
+
 Кнопки «Звіт PDF» (повний, з фото) і «Звіт скорочений» (18.12.2026,
 прохання Oleksii) видно всім ролям: звіт лише читає специфікацію. Сама
 робота в ui/report_export.py.
@@ -45,9 +49,13 @@ from .common import Session, confirm, guarded
 from .report_export import export_spec_report
 from .spec_clipboard import SpecCopyActions
 from .spec_line_dialog import SpecLineDialog
+from .spec_thumbs import THUMB_H, THUMB_W, SpecThumbs
 
-_HEADERS = ["№", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
+_HEADERS = ["№", "Фото", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
             "Ціна, $", "Бухг.", "Посилання", "Примітка"]
+_PHOTO_COL = _HEADERS.index("Фото")
+_DESIGNATION_COL = _HEADERS.index("Позначення")
+_NAME_COL = _HEADERS.index("Назва")
 _URL_COL = _HEADERS.index("Посилання")
 # Що пишеться в клітинці замість повної адреси.
 LINK_CAPTION = "Посилання"
@@ -80,7 +88,14 @@ class SpecTab(QWidget):
         self.table.setHorizontalHeaderLabels(_HEADERS)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(
+            _NAME_COL, QHeaderView.ResizeMode.Stretch)
+        # Колонка мініатюр фіксованої ширини, рядки на висоту мініатюри.
+        self.table.horizontalHeader().setSectionResizeMode(
+            _PHOTO_COL, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(_PHOTO_COL, THUMB_W + 8)
+        self.table.verticalHeader().setDefaultSectionSize(THUMB_H + 4)
+        self.thumbs = SpecThumbs(session.services)
         self.total_label = QLabel()
         self.add_btn = QPushButton("Додати")
         self.edit_btn = QPushButton("Змінити")
@@ -130,10 +145,11 @@ class SpecTab(QWidget):
     def _fill(self) -> None:
         lines = self.session.services.spec.list_lines(self.revision_id) if self.revision_id else []
         rate = self.session.services.rates.rate
+        thumbs = self.thumbs.for_lines(self.revision_id, lines)
         self.table.setRowCount(len(lines))
         for row, line in enumerate(lines):
             values = [
-                str(line.position), line.designation, line.name,
+                str(line.position), "", line.designation, line.name,
                 _qty(line.quantity), line.unit, format_money(line.unit_price_uah_cents(rate)),
                 format_money(line.total_uah_cents(rate)), format_usd(line.unit_price_usd_e4),
                 "так" if line.to_accounting else "-",
@@ -141,6 +157,10 @@ class SpecTab(QWidget):
             ]
             for col, text in enumerate(values):
                 self.table.setItem(row, col, _cell(text, line.id if col == 0 else None))
+            if line.id in thumbs:
+                photo_cell = self.table.item(row, _PHOTO_COL)
+                photo_cell.setData(Qt.ItemDataRole.DecorationRole, thumbs[line.id])
+                photo_cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             if line.url:
                 # Колір посилання з палітри: видно, що по ньому можна клікнути,
                 # і в темній темі теж.
@@ -153,9 +173,11 @@ class SpecTab(QWidget):
                 font.setUnderline(True)
                 url_cell.setFont(font)
                 url_cell.setToolTip(line.url)
-        # Колонка 1 «Позначення»: лише для старих рядків, де воно заповнене.
-        self.table.setColumnHidden(1, not any(line.designation for line in lines))
+        # «Позначення»: лише для старих рядків, де воно заповнене.
+        self.table.setColumnHidden(_DESIGNATION_COL, not any(line.designation for line in lines))
         self.table.resizeColumnsToContents()
+        # resizeColumnsToContents підганяє і колонку фото: повертаємо сталу ширину.
+        self.table.setColumnWidth(_PHOTO_COL, THUMB_W + 8)
         totals = [line.total_uah_cents(rate) for line in lines]
         if None in totals:
             self.total_label.setText("Разом за специфікацією: курс $ недоступний")

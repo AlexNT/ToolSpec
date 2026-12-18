@@ -285,12 +285,13 @@ def test_mouse_selected_row_is_copied(qapp, services, designer, part):
     tab = _tab(services, designer, rev.id)
     window.setCentralWidget(tab)
     window.show()
-    assert tab.table.isColumnHidden(1)  # «Позначення» схована, як у Oleksii
-    rect = tab.table.visualRect(tab.table.model().index(1, 2))
+    from toolspec.ui.spec_tab import _DESIGNATION_COL, _NAME_COL
+    assert tab.table.isColumnHidden(_DESIGNATION_COL)  # «Позначення» схована, як у Oleksii
+    rect = tab.table.visualRect(tab.table.model().index(1, _NAME_COL))
     QTest.mouseClick(tab.table.viewport(), Qt.MouseButton.LeftButton,
                      Qt.KeyboardModifier.NoModifier, rect.center())
     # Права кнопка по іншому рядку перевибирає його, як перед контекстним меню.
-    rect = tab.table.visualRect(tab.table.model().index(2, 2))
+    rect = tab.table.visualRect(tab.table.model().index(2, _NAME_COL))
     QTest.mouseClick(tab.table.viewport(), Qt.MouseButton.RightButton,
                      Qt.KeyboardModifier.NoModifier, rect.center())
     actions = tab.copy_actions

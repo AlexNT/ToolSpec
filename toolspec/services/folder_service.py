@@ -7,6 +7,10 @@
 
 Видалення непорожнього каталогу нічого не губить: його вироби і
 підкаталоги піднімаються на рівень вище, у батьківський каталог.
+
+Фото і відео на Диску лежать у тій самій ієрархії (media_layout.py), тож
+перейменування і видалення каталогу та переміщення виробу переносять і
+файли зачеплених виробів.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from dataclasses import dataclass, field
 from ..db import Repositories
 from ..models import Folder, User
 from .guards import CatalogError, require_item_editable
+from .media_layout import MediaLayout
 from .permissions import require_edit
 
 
@@ -26,8 +31,10 @@ class FolderNode:
 
 
 class FolderService:
-    def __init__(self, repos: Repositories):
+    def __init__(self, repos: Repositories, layout: MediaLayout | None = None):
+        """layout: перенесення файлів на Диску за новим деревом; None у тестах без папки."""
         self.repos = repos
+        self.layout = layout
 
     def tree(self) -> list[FolderNode]:
         """Каталоги верхнього рівня з вкладеними, за абеткою."""
@@ -80,6 +87,7 @@ class FolderService:
         require_edit(user)
         folder = self._get(folder_id)
         self.repos.folders.rename(folder_id, self._check_name(name, folder.parent_id, folder_id))
+        self._relocate(self._items_under(folder_id))
 
     def is_empty(self, folder_id: int) -> bool:
         has_children = any(f.parent_id == folder_id for f in self.repos.folders.list_all())
@@ -91,16 +99,33 @@ class FolderService:
         folder = self._get(folder_id)
         if not force and not self.is_empty(folder_id):
             raise CatalogError("Каталог не порожній")
+        affected = self._items_under(folder_id)
         with self.repos.db.transaction():
             self.repos.items.move_all(folder_id, folder.parent_id)
             self.repos.folders.move_children(folder_id, folder.parent_id)
             self.repos.folders.delete(folder_id)
+        # Вироби піднялись на рівень вище, а з ними має переїхати і їхня папка на Диску.
+        self._relocate(affected)
 
     def move_item(self, user: User, item_id: int, folder_id: int | None) -> None:
         require_item_editable(self.repos, user, item_id)
         if folder_id is not None:
             self._get(folder_id)
         self.repos.items.set_folder(item_id, folder_id)
+        self._relocate([item_id])
+
+    def _items_under(self, folder_id: int) -> list[int]:
+        """Вироби в каталозі та всіх його підкаталогах."""
+        return [i.id for i in self.repos.items.list(folder_ids=self.descendant_ids(folder_id))]
+
+    def _relocate(self, item_ids: list[int]) -> None:
+        """Переносить файли виробів у папки за новим деревом (media_layout.py).
+
+        Після запису зміни в базі і без транзакції навколо: збій Диска не має
+        скасувати перейменування чи переміщення.
+        """
+        if self.layout is not None and item_ids:
+            self.layout.relocate_items(item_ids)
 
     def path(self, folder_id: int | None) -> str:
         """Шлях для показу: «Стенди / Електроніка». Порожній рядок для None."""

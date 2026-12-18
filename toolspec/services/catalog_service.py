@@ -16,6 +16,7 @@ from __future__ import annotations
 from ..db import Repositories
 from ..models import KIND_MODULE, Item, Revision, User
 from .exchange_rate import ExchangeRates
+from .media_layout import MediaLayout
 from .guards import (
     CatalogError, get_current_revision, get_item, get_revision, require_item_editable,
 )
@@ -26,9 +27,12 @@ AUTHOR_MAX = 200
 
 
 class CatalogService:
-    def __init__(self, repos: Repositories, rates: ExchangeRates | None = None):
+    def __init__(self, repos: Repositories, rates: ExchangeRates | None = None,
+                 layout: MediaLayout | None = None):
+        """layout: перенесення файлів при перейменуванні виробу (media_layout.py)."""
         self.repos = repos
         self.rates = rates if rates is not None else ExchangeRates()
+        self.layout = layout
 
     # ---- вироби ----
 
@@ -104,6 +108,9 @@ class CatalogService:
         self._check_code_free(code, own_id=item_id)
         # discipline не показується в інтерфейсі, тому зберігається як було.
         self.repos.items.update(item_id, code, name, item.discipline, description, author)
+        if self.layout is not None and name != item.name:
+            # Остання папка файлів виробу це його назва (media_layout.py).
+            self.layout.relocate_item(item_id)
 
     def delete_item(self, user: User, item_id: int) -> None:
         """Видаляє виріб.

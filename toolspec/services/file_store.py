@@ -8,10 +8,13 @@
 комп'ютері Диск може стояти за іншим шляхом, тому в базі (files.rel_path) лише шлях відносно кореня, з прямими
 слешами: «Стенди/Електроніка/ОС-1/Плата_3f9c2a1b7d4e.jpg».
 
-Розкладка: <корінь>/<каталоги виробу>/<позначення виробу>/<файл>. Каталог
-береться на момент додавання файлу. Якщо виріб потім переїде в інший
-каталог, файл лишається, де був: шлях у базі незмінний, тож посилання не
-ламається, а синхронізація не мусить нічого переносити.
+Розкладка: <корінь>/<каталоги виробу>/<назва виробу>/<файл>, тобто та сама
+ієрархія, що в дереві каталогів програми, і останньою папкою назва виробу
+(рішення Oleksii 18.12.2026; до того останньою папкою було позначення).
+Виріб поза каталогами лежить у «Без каталогу». Якщо виріб перейменують чи
+перемістять або перейменують каталог, його файли переносить
+media_layout.py (move і remove нижче); там же масове розкладання старих
+файлів, яке запускає адміністратор.
 
 Ім'я файлу: «<назва виробу>_<номер>.<розширення>», наприклад
 «Плата керування_3.jpg» (рішення Oleksii 15.12.2026). Номер наступний після
@@ -38,6 +41,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from pathlib import Path
 
 from ..db import Repositories
@@ -47,6 +51,9 @@ from .guards import CatalogError
 NO_FOLDER = "Без каталогу"
 # Символи, заборонені в іменах файлів Windows, і керівні символи.
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# Службові файли Windows і Google Диска, які не заважають вважати папку
+# порожньою (див. FileStore.remove).
+_SERVICE_FILES = {"desktop.ini", "thumbs.db"}
 # Імена пристроїв Windows, які не можна використати як ім'я папки.
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
              *(f"LPT{i}" for i in range(1, 10))}
@@ -70,7 +77,11 @@ def safe_part(text: str, fallback: str = "_") -> str:
 
 
 def item_dir_parts(repos: Repositories, item_id: int) -> list[str]:
-    """Папки для файлів виробу: шлях каталогів і позначення виробу."""
+    """Папки для файлів виробу: шлях каталогів і назва виробу.
+
+    Кожна частина вже очищена safe_part: недопустимі для Windows символи
+    замінено на «_», довжина до _MAX_PART.
+    """
     item = repos.items.get(item_id)
     if item is None:
         raise CatalogError("Виріб не знайдено")
@@ -85,7 +96,7 @@ def item_dir_parts(repos: Repositories, item_id: int) -> list[str]:
         names.append(safe_part(folder.name))
         folder_id = folder.parent_id
     names.reverse()
-    return (names or [NO_FOLDER]) + [safe_part(item.code)]
+    return (names or [NO_FOLDER]) + [safe_part(item.name, "виріб")]
 
 
 class FileStore:
@@ -152,6 +163,63 @@ class FileStore:
         numbers = [int(m.group(1)) for entry in folder.iterdir()
                    if (m := pattern.match(entry.name))]
         return max(numbers, default=0)
+
+    def move(self, rel_path: str, dir_parts: list[str]) -> str:
+        """Копіює файл у папку dir_parts під тим самим ім'ям і повертає новий rel_path.
+
+        Старий файл лишається: його прибирає remove, коли база вже показує на
+        новий шлях. Так при збої між кроками в папці буде зайва копія, а не
+        запис без файлу. Якщо в новій папці вже є файл з таким ім'ям, нове
+        ім'я «<ім'я> (2).ext», «(3)»... Наявний файл не перезаписується.
+        FileStoreError, якщо старого файлу немає (Диск ще не синхронізував).
+        """
+        source = self.path(rel_path)
+        parts = [safe_part(p) for p in dir_parts]
+        folder = self._root().joinpath(*parts)
+        folder.mkdir(parents=True, exist_ok=True)
+        number = 1
+        while True:
+            name = source.name if number == 1 else f"{source.stem} ({number}){source.suffix}"
+            target = folder / name
+            part = target.with_name(name + ".part")
+            if not target.exists():
+                try:
+                    with open(part, "xb") as stream, open(source, "rb") as src:
+                        shutil.copyfileobj(src, stream)
+                except FileExistsError:
+                    pass
+                else:
+                    break
+            number += 1
+        os.replace(part, target)
+        return "/".join(parts + [name])
+
+    def remove(self, rel_path: str) -> None:
+        """Прибирає старий файл після перенесення. Нема файлу, нема й помилки."""
+        target = self._root().joinpath(*rel_path.split("/"))
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            return
+        # Порожні папки, що лишились від старого місця, прибираються, щоб на
+        # Диску не росло дерево порожніх каталогів. Корінь не чіпаємо.
+        # Google Диск і Провідник кладуть у папки службові desktop.ini і
+        # Thumbs.db; без цього папка ніколи не порожня, і 18.12.2026 після
+        # перейменування виробу на Диску лишилась стара папка поруч з новою.
+        folder = target.parent
+        root = self._root()
+        while folder != root and root in folder.parents:
+            try:
+                entries = list(folder.iterdir())
+                if any(e.name.lower() not in _SERVICE_FILES or not e.is_file()
+                       for e in entries):
+                    break  # у папці є справжні файли чи підпапки: лишаємо
+                for entry in entries:
+                    entry.unlink()
+                folder.rmdir()
+            except OSError:
+                break
+            folder = folder.parent
 
     def path(self, rel_path: str, expected_size: int | None = None) -> Path:
         """Повний шлях до наявного файлу. FileStoreError, якщо файлу ще немає."""

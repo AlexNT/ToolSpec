@@ -81,5 +81,47 @@ class FilesRepo:
             self.db.execute("DELETE FROM files" + orphan_where)
         return count
 
+    # ---- розкладка за каталогами (services/media_layout.py) ----
+
+    def item_files(self, item_id: int) -> list[dict]:
+        """Файли в папці (rel_path не порожній), на які посилаються фото чи відео виробу.
+
+        Беруться всі ревізії виробу, не лише робоча: старі ревізії лишились у
+        базі, і їхні фото теж лежать у папці виробу. Рядки: id, rel_path.
+        """
+        return self.db.query_all(
+            "SELECT DISTINCT f.id, f.rel_path FROM files f"
+            " JOIN photos p ON p.file_id = f.id"
+            " JOIN item_revisions r ON r.id = p.revision_id"
+            " WHERE r.item_id = ? AND f.rel_path <> ''"
+            " UNION"
+            " SELECT DISTINCT f.id, f.rel_path FROM files f"
+            " JOIN videos v ON v.file_id = f.id"
+            " JOIN item_revisions r ON r.id = v.revision_id"
+            " WHERE r.item_id = ? AND f.rel_path <> ''",
+            (item_id, item_id),
+        )
+
+    def is_shared(self, file_id: int, item_id: int) -> bool:
+        """Чи посилається на файл ще щось, крім виробу item_id: інший виріб або
+        позиція номенклатури. Такий файл з місця не рухаємо (дедуплікація sha256)."""
+        row = self.db.query_one(
+            "SELECT"
+            " (SELECT COUNT(*) FROM photos p JOIN item_revisions r ON r.id = p.revision_id"
+            "  WHERE p.file_id = ? AND r.item_id <> ?)"
+            " + (SELECT COUNT(*) FROM videos v JOIN item_revisions r ON r.id = v.revision_id"
+            "  WHERE v.file_id = ? AND r.item_id <> ?)"
+            " + (SELECT COUNT(*) FROM catalog_parts WHERE photo_file_id = ?) AS n",
+            (file_id, item_id, file_id, item_id, file_id),
+        )
+        return int(row["n"]) > 0
+
+    def set_location(self, file_id: int, rel_path: str, file_name: str) -> None:
+        """Новий шлях файлу після перенесення в іншу папку."""
+        self.db.execute(
+            "UPDATE files SET rel_path = ?, file_name = ? WHERE id = ?",
+            (rel_path, file_name, file_id),
+        )
+
     def count(self) -> int:
         return int(self.db.query_one("SELECT COUNT(*) AS n FROM files")["n"])

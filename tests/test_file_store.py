@@ -10,7 +10,7 @@ from toolspec.services.file_store import FileStore, FileStoreError, safe_part
 def rev(services, designer):
     folder = services.folders.create(designer, "Стенди")
     sub = services.folders.create(designer, "Електроніка", folder)
-    item = services.catalog.create_item(designer, "ОС:1", "Плата", folder_id=sub)
+    item = services.catalog.create_item(designer, "ОС:1", "Плата: керування", folder_id=sub)
     return services.catalog.current_revision(item.id)
 
 
@@ -23,9 +23,9 @@ def test_files_laid_out_by_catalog_with_unique_names(services, designer, rev, ph
     media.add_photo(designer, rev.id, photo_file, "Перше")
     photo = media.list_photos(rev.id)[0]
     rel = _rel(services, photo.file_id)
-    # Двокрапка в позначенні заборонена у Windows і замінена.
-    # Ім'я: назва виробу і порядковий номер.
-    assert rel == "Стенди/Електроніка/ОС_1/Плата_1.png"
+    # Остання папка назва виробу (з 18.12.2026, раніше позначення), двокрапка
+    # в ній заборонена у Windows і замінена. Ім'я: назва виробу і номер.
+    assert rel == "Стенди/Електроніка/Плата_ керування/Плата_ керування_1.png"
     assert photo.file_name == rel.rsplit("/", 1)[1]
     assert (media.store.root / rel).read_bytes() == photo_file.read_bytes()
     # У базі вмісту немає, лише шлях.
@@ -38,7 +38,7 @@ def test_files_laid_out_by_catalog_with_unique_names(services, designer, rev, ph
     photo_file.write_bytes(photo_file.read_bytes() + b"\x00")
     media.add_photo(designer, rev.id, photo_file, "Третє")
     names = {p.name for p in media.store.root.rglob("*.png")}
-    assert names == {"Плата_1.png", "Плата_2.png"}
+    assert names == {"Плата_ керування_1.png", "Плата_ керування_2.png"}
     assert not list(media.store.root.rglob("*.part"))  # тимчасових файлів не лишилось
 
 
@@ -47,7 +47,7 @@ def test_item_without_folder(services, designer, photo_file):
     rev = services.catalog.current_revision(item.id)
     services.media.add_photo(designer, rev.id, photo_file)
     rel = _rel(services, services.media.list_photos(rev.id)[0].file_id)
-    assert rel.startswith("Без каталогу/М-1/")
+    assert rel.startswith("Без каталогу/Модуль/")
 
 
 def test_not_synced_yet_gives_clear_error(services, designer, rev, photo_file, tmp_path):

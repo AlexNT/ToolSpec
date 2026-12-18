@@ -1,0 +1,79 @@
+"""Мініатюри фото в колонці «Фото» таблиці специфікації (18.12.2026).
+
+Прохання Oleksii: у специфікації видно картинки позицій. Яке фото
+показується, вирішено так само, як у повному звіті (services/report_service.py):
+фото позиції номенклатури, а якщо в позиції фото немає, перше фото,
+прив'язане до самого рядка (старі фото деталей до номенклатури).
+
+Фото лежать у спільній папці Google Диска, і читати їх щоразу при
+перемальовуванні таблиці було б повільно, тому готові мініатюри
+кешуються за files.id. Кеш безпечний: файл з тим самим id не змінюється
+(нове фото позиції завжди отримує новий рядок files, див. file_store.py).
+Недоступне фото (Диск не синхронізував, папку не знайдено) дає порожню
+клітинку, без вікна з помилкою: таблиця має відкриватись завжди.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
+
+from ..models import SpecLine
+from .common import USER_ERRORS
+
+log = logging.getLogger(__name__)
+
+# Розмір мініатюри в пікселях, 4:3 як у сітці фото виробу. Висота рядка
+# таблиці ставиться на кілька пікселів більшою (THUMB_H + 4).
+THUMB_W = 48
+THUMB_H = 36
+
+
+class SpecThumbs:
+    """Мініатюри для рядків специфікації з кешем за files.id."""
+
+    def __init__(self, services):
+        self.services = services
+        # file_id -> мініатюра; None, якщо файл не прочитався чи не картинка
+        # (щоб не пробувати знову при кожному оновленні таблиці).
+        self._cache: dict[int, QPixmap | None] = {}
+
+    def for_lines(self, revision_id: int, lines: list[SpecLine]) -> dict[int, QPixmap]:
+        """Мініатюри за id рядка; рядків без фото в результаті немає."""
+        if not lines:
+            return {}
+        parts = {p.id: p for p in self.services.parts.list_all()}
+        line_photo: dict[int, int] = {}
+        try:
+            for photo in self.services.media.list_photos(revision_id):
+                if photo.spec_line_id is not None and photo.file_id is not None:
+                    line_photo.setdefault(photo.spec_line_id, photo.file_id)
+        except USER_ERRORS as exc:
+            log.warning("Фото рядків специфікації не прочитано: %s", exc)
+        result = {}
+        for line in lines:
+            part = parts.get(line.part_id) if line.part_id else None
+            file_id = part.photo_file_id if part and part.photo_file_id else line_photo.get(line.id)
+            pixmap = self._thumb(file_id) if file_id else None
+            if pixmap is not None:
+                result[line.id] = pixmap
+        return result
+
+    def _thumb(self, file_id: int) -> QPixmap | None:
+        if file_id not in self._cache:
+            self._cache[file_id] = self._load(file_id)
+        return self._cache[file_id]
+
+    def _load(self, file_id: int) -> QPixmap | None:
+        try:
+            data = self.services.media.file_bytes(file_id)
+        except USER_ERRORS as exc:
+            log.warning("Фото %s для специфікації недоступне: %s", file_id, exc)
+            return None
+        pixmap = QPixmap()
+        if not data or not pixmap.loadFromData(data):
+            return None
+        return pixmap.scaled(THUMB_W, THUMB_H, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
