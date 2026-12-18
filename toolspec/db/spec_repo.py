@@ -7,7 +7,7 @@ from .database import Database
 
 _SPEC_COLUMNS = (
     "position", "designation", "name", "line_type", "quantity", "unit",
-    "unit_price_cents", "url", "note", "to_accounting", "part_id",
+    "unit_price_cents", "url", "note", "to_accounting", "part_id", "unit_price_usd_e4",
 )
 
 
@@ -63,7 +63,14 @@ class SpecRepo:
     def delete_line(self, line_id: int) -> None:
         self.db.execute("DELETE FROM spec_lines WHERE id = ?", (line_id,))
 
-    def lines_total_cents(self, revision_id: int) -> int:
-        """Сума специфікації. Рахується в Python, а не SUM у SQL, щоб округлення
-        дробових кількостей було таким самим, як у SpecLine.total_cents."""
-        return sum(line.total_cents for line in self.list_lines(revision_id))
+    def legacy_prices(self) -> list[tuple[int, int]]:
+        """(id, копійки) рядків, ціна яких ще в гривнях (v15: unit_price_usd_e4 IS NULL)."""
+        rows = self.db.query_all(
+            "SELECT id, unit_price_cents FROM spec_lines"
+            " WHERE unit_price_usd_e4 IS NULL ORDER BY id")
+        return [(int(r["id"]), int(r["unit_price_cents"])) for r in rows]
+
+    def set_usd_price(self, line_id: int, usd_e4: int) -> None:
+        """Ставить ціну в $; гривнева unit_price_cents лишається як була (для повернення)."""
+        self.db.execute(
+            "UPDATE spec_lines SET unit_price_usd_e4 = ? WHERE id = ?", (usd_e4, line_id))

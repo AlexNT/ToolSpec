@@ -12,6 +12,13 @@
 Колонки «Тип» (деталь, покупний виріб, матеріал) з 18.12.2026 немає
 (прохання Oleksii). Колонка spec_lines.line_type у базі лишилась зі
 значенням за замовчуванням, інтерфейс її не показує і не змінює.
+
+Ціни з 18.12.2026 (схема v15) зберігаються в доларах, а таблиця і сума
+показують гривні за поточним курсом НБУ (прохання Oleksii: у звітах усе в
+гривнях). Колонка «Ціна, $» показує збережене значення; у старого рядка,
+ще не переведеного в $, там «-», а гривнева ціна береться як була.
+Без курсу гривні для рядків у $ не рахуються: у клітинках «-», а сума
+показує, що курсу немає, замість неповного числа.
 """
 
 from __future__ import annotations
@@ -23,12 +30,12 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..models import SpecLine, format_money
+from ..models import SpecLine, format_money, format_usd
 from .common import Session, confirm, guarded
 from .spec_line_dialog import SpecLineDialog
 
-_HEADERS = ["№", "Позначення", "Назва", "К-сть", "Од.", "Ціна", "Сума", "Бухг.",
-            "Посилання", "Примітка"]
+_HEADERS = ["№", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
+            "Ціна, $", "Бухг.", "Посилання", "Примітка"]
 _URL_COL = _HEADERS.index("Посилання")
 
 
@@ -89,12 +96,14 @@ class SpecTab(QWidget):
 
     def _fill(self) -> None:
         lines = self.session.services.spec.list_lines(self.revision_id) if self.revision_id else []
+        rate = self.session.services.rates.rate
         self.table.setRowCount(len(lines))
         for row, line in enumerate(lines):
             values = [
                 str(line.position), line.designation, line.name,
-                _qty(line.quantity), line.unit, format_money(line.unit_price_cents),
-                format_money(line.total_cents), "так" if line.to_accounting else "-",
+                _qty(line.quantity), line.unit, format_money(line.unit_price_uah_cents(rate)),
+                format_money(line.total_uah_cents(rate)), format_usd(line.unit_price_usd_e4),
+                "так" if line.to_accounting else "-",
                 line.url, line.note,
             ]
             for col, text in enumerate(values):
@@ -113,8 +122,12 @@ class SpecTab(QWidget):
         # Колонка 1 «Позначення»: лише для старих рядків, де воно заповнене.
         self.table.setColumnHidden(1, not any(line.designation for line in lines))
         self.table.resizeColumnsToContents()
-        total = sum(line.total_cents for line in lines)
-        self.total_label.setText(f"Разом за специфікацією: {format_money(total)} грн")
+        totals = [line.total_uah_cents(rate) for line in lines]
+        if None in totals:
+            self.total_label.setText("Разом за специфікацією: курс $ недоступний")
+        else:
+            self.total_label.setText(
+                f"Разом за специфікацією: {format_money(sum(totals))} грн")
 
     def _current_line(self) -> SpecLine | None:
         row = self.table.currentRow()

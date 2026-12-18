@@ -172,11 +172,49 @@ class SpecLine:
     note: str
     to_accounting: bool = True  # переносити рядок у звіт для бухгалтерії
     part_id: int | None = None  # позиція номенклатури; None у рядків до v11 без пари
+    # Ціна за одиницю в десятитисячних долара (v15, 12,50 $ = 125000).
+    # None: старий рядок, ціна якого ще в гривнях (unit_price_cents).
+    # Для рядка з ціною в $ unit_price_cents тримає гривневий еквівалент на
+    # момент введення, лише для довідки; показ рахується за поточним курсом.
+    unit_price_usd_e4: int | None = None
+
+    @property
+    def is_usd(self) -> bool:
+        """Чи ціна рядка зберігається в доларах (False: стара, у гривнях)."""
+        return self.unit_price_usd_e4 is not None
 
     @property
     def total_cents(self) -> int:
+        """Сума старого гривневого рядка в копійках (без курсу).
+
+        Для рядка в $ це гривнева сума за курсом на момент введення. Для
+        показу брати total_uah_cents(rate).
+        """
         # Кількість може бути дробовою (метри кабелю), тому округлюємо суму.
         return round(self.quantity * self.unit_price_cents)
+
+    def unit_price_uah_cents(self, rate: float | None) -> int | None:
+        """Ціна за одиницю в копійках за курсом rate (грн за 1 $).
+
+        None: ціна в $, а курсу немає. Старий рядок у гривнях курсу не потребує.
+        """
+        if not self.is_usd:
+            return self.unit_price_cents
+        if rate is None:
+            return None
+        return usd_e4_to_uah_cents(self.unit_price_usd_e4, rate)
+
+    def total_uah_cents(self, rate: float | None) -> int | None:
+        """Сума рядка в копійках за курсом rate; None, якщо ціна в $ і курсу немає.
+
+        Сума рахується від ціни в $ (кількість * ціна * курс) з одним
+        округленням наприкінці, а не від уже округленої гривневої ціни.
+        """
+        if not self.is_usd:
+            return self.total_cents
+        if rate is None:
+            return None
+        return usd_e4_to_uah_cents(self.quantity * self.unit_price_usd_e4, rate)
 
 
 @dataclass
@@ -293,3 +331,52 @@ def parse_money(text: str) -> int:
     if not cleaned:
         return 0
     return round(float(cleaned) * 100)
+
+
+# ---- валюта (v15) ----
+# Ціни в $ зберігаються цілими десятитисячними долара: 4 знаки після коми
+# потрібні, бо гривневу ціну дрібної деталі (0,50 грн) при перерахунку в
+# центи округлило б у кілька разів. Курс: гривень за 1 долар (НБУ, 45,2247).
+USD_E4 = 10_000
+
+
+def usd_e4_to_uah_cents(usd_e4: float, rate: float) -> int:
+    """Десятитисячні долара в копійки: usd_e4 / 10000 * rate * 100 = usd_e4 * rate / 100."""
+    return round(usd_e4 * rate / 100)
+
+
+def uah_cents_to_usd_e4(cents: int, rate: float) -> int:
+    """Копійки в десятитисячні долара: cents / 100 / rate * 10000 = cents * 100 / rate.
+
+    ValueError, якщо курс не додатний.
+    """
+    if rate <= 0:
+        raise ValueError("Курс має бути більше нуля")
+    return round(cents * 100 / rate)
+
+
+def format_usd(usd_e4: int | None) -> str:
+    """Десятитисячні долара у вигляд «1 234,50» або «2,4096».
+
+    Два знаки, якщо третього й четвертого немає (ціну ввели в доларах),
+    інакше чотири (ціну перерахували з гривень).
+    """
+    if usd_e4 is None:
+        return "-"
+    sign = "-" if usd_e4 < 0 else ""
+    whole, frac = divmod(abs(usd_e4), USD_E4)
+    frac_text = f"{frac // 100:02d}" if frac % 100 == 0 else f"{frac:04d}"
+    return f"{sign}{whole:,}".replace(",", " ") + f",{frac_text}"
+
+
+def parse_usd(text: str) -> int:
+    """Текст «12,5» або «1 234.5678» у десятитисячні долара. ValueError, якщо не число."""
+    cleaned = text.strip().replace(" ", "").replace(" ", "").replace(",", ".")
+    if not cleaned:
+        return 0
+    return round(float(cleaned) * USD_E4)
+
+
+def format_rate(rate: float) -> str:
+    """Курс з чотирма знаками, як його дає НБУ: «45,2247»."""
+    return f"{rate:.4f}".replace(".", ",")

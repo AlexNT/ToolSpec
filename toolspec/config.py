@@ -20,6 +20,9 @@
   при запуску перенести звідти старі фото (services/legacy_files.py).
 - last_login: логін останнього успішного входу, програма пише його сама.
 - theme: кольорова схема, light або dark, програма пише її при перемиканні.
+- usd_rate, usd_rate_date: останній отриманий курс долара НБУ (гривень за
+  1 $, рядком «45.2247») і його дата «21.12.2026». Програма пише їх сама
+  (ui/rate_updater.py) і бере, поки нового курсу з мережі немає.
 
 Відносні шляхи рахуються від папки, де лежить файл конфігурації, а не від
 поточної папки процесу.
@@ -48,6 +51,8 @@ class AppConfig:
     files_root: Path | None = None
     last_login: str = ""
     theme: str = "light"  # light або dark, див. toolspec/ui/theme.py
+    usd_rate: str = ""       # кеш курсу НБУ, див. services/exchange_rate.py
+    usd_rate_date: str = ""
 
 
 def resolve_sqlite_url(url: str, base_dir: Path) -> str:
@@ -94,6 +99,8 @@ def load_config(base_dir: Path) -> AppConfig:
         files_dir=files_dir,
         last_login=str(data.get("last_login", "")),
         theme=str(data.get("theme", "light")),
+        usd_rate=str(data.get("usd_rate", "")),
+        usd_rate_date=str(data.get("usd_rate_date", "")),
     )
 
 
@@ -103,11 +110,16 @@ def save_setting(base_dir: Path, key: str, value: str) -> None:
     Файл читається заново і змінюється лише цей ключ, щоб не стерти правки,
     які людина внесла руками, поки програма працювала.
     """
+    save_settings(base_dir, {key: value})
+
+
+def save_settings(base_dir: Path, values: dict) -> None:
+    """Як save_setting, але кілька ключів за один запис файлу."""
     config_path = base_dir / CONFIG_FILE_NAME
     data = dict(DEFAULTS)
     if config_path.exists():
         data.update(json.loads(config_path.read_text(encoding="utf-8")))
-    data[key] = value
+    data.update(values)
     config_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -127,3 +139,8 @@ def save_files_root(base_dir: Path, folder: Path | None) -> None:
 
 def save_theme(base_dir: Path, theme: str) -> None:
     save_setting(base_dir, "theme", theme)
+
+
+def save_usd_rate(base_dir: Path, rate: float, date: str) -> None:
+    """Кеш курсу НБУ: курс з чотирма знаками, як його дає НБУ, і дата курсу."""
+    save_settings(base_dir, {"usd_rate": f"{rate:.4f}", "usd_rate_date": date})

@@ -6,13 +6,16 @@
 захищає замок адміністратора (set_edit_locked).
 
 Складу (вкладення виробів один в одного) теж немає (15.12.2026), тому ціна
-виробу це сума рядків його специфікації, рахується щоразу наживо.
+виробу це сума рядків його специфікації, рахується щоразу наживо. Зі схеми v15
+ціни рядків у доларах, а ціна виробу показується в гривнях за поточним
+курсом НБУ (ExchangeRates, спільний із SpecService).
 """
 
 from __future__ import annotations
 
 from ..db import Repositories
 from ..models import KIND_MODULE, Item, Revision, User
+from .exchange_rate import ExchangeRates
 from .guards import (
     CatalogError, get_current_revision, get_item, get_revision, require_item_editable,
 )
@@ -23,8 +26,9 @@ AUTHOR_MAX = 200
 
 
 class CatalogService:
-    def __init__(self, repos: Repositories):
+    def __init__(self, repos: Repositories, rates: ExchangeRates | None = None):
         self.repos = repos
+        self.rates = rates if rates is not None else ExchangeRates()
 
     # ---- вироби ----
 
@@ -129,6 +133,17 @@ class CatalogService:
         require_item_editable(self.repos, user, item_id)
         self.repos.revisions.update_notes(self.current_revision(item_id).id, notes)
 
-    def compute_price(self, item_id: int) -> int:
-        """Ціна виробу в копійках: сума рядків специфікації."""
-        return self.repos.spec.lines_total_cents(self.current_revision(item_id).id)
+    def compute_price(self, item_id: int) -> int | None:
+        """Ціна виробу в копійках гривні: сума рядків специфікації за поточним курсом.
+
+        None, якщо хоч один рядок має ціну в $, а курсу немає: показати частину
+        суми як повну було б неправдою.
+        """
+        rate = self.rates.rate
+        total = 0
+        for line in self.repos.spec.list_lines(self.current_revision(item_id).id):
+            cents = line.total_uah_cents(rate)
+            if cents is None:
+                return None
+            total += cents
+        return total

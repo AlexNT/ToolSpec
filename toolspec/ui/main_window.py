@@ -5,6 +5,10 @@
 
 Вікно лише з'єднує панелі сигналами і викликає сервіси на кнопках панелі
 інструментів. Окремі панелі лежать у своїх файлах.
+
+Праворуч на панелі дій поточний курс долара НБУ (прохання Oleksii
+18.12.2026), його оновлює ui/rate_updater.py; при оновленні картка
+виробу перемальовується, бо ціни в гривнях рахуються за курсом.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ from PySide6.QtWidgets import (
     QApplication, QLabel, QMainWindow, QSizePolicy, QSplitter, QToolBar, QWidget,
 )
 
-from ..models import ROLE_LABELS
+from ..models import ROLE_LABELS, format_rate
 from ..services.permissions import can_manage_users, can_moderate_parts
 from .common import Session, confirm, guarded
 from .dialogs import ItemDialog
@@ -25,6 +29,7 @@ from .folders_panel import FolderPickDialog, FoldersPanel
 from .icons import make_icon
 from .items_panel import ItemsPanel
 from .parts_dialog import PartsDialog
+from .rate_updater import RateUpdater
 from .resources import department_name
 from .item_card import ItemCard
 from .theme import DARK, LIGHT, apply_theme, normalize
@@ -39,16 +44,21 @@ class MainWindow(QMainWindow):
     department: назва відділу для заголовка і напису праворуч на панелі дій.
     None означає взяти її з resources/organization.json (department_name);
     тести передають рядок явно.
+
+    rate_updater: фонове оновлення курсу НБУ; вікно запускає його саме.
+    None (тести): курс береться лише з session.services.rates.
     """
 
     def __init__(self, session: Session, theme: str = LIGHT,
                  on_theme_changed: Callable[[str], None] | None = None,
-                 department: str | None = None):
+                 department: str | None = None,
+                 rate_updater: RateUpdater | None = None):
         super().__init__()
         self.session = session
         self.theme = normalize(theme)
         self.on_theme_changed = on_theme_changed
         self.department = department_name() if department is None else department.strip()
+        self.rate_updater = rate_updater
         user = session.user
         # Розділювач «·», а не тире: тире в текстах інтерфейсу не ставимо.
         prefix = f"ToolSpec · {self.department}" if self.department else "ToolSpec"
@@ -76,6 +86,11 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.status_label)
         self.resize(1400, 820)
         self.items.reload()
+        self._update_rate_label()
+        if rate_updater is not None:
+            rate_updater.setParent(self)
+            rate_updater.updated.connect(self._on_rate_updated)
+            rate_updater.start()
 
     def _build_toolbar(self) -> None:
         bar = QToolBar("Дії")
@@ -111,17 +126,30 @@ class MainWindow(QMainWindow):
         # Перегляду він не потрібен, специфікацію той не править.
         self.parts_action = add("Номенклатура", self._parts, "parts", edit)
         self._update_parts_text()
+        # Старі гривневі ціни в $ переводить лише адміністратор і лише за його
+        # командою; кнопка видна, поки такі рядки є (схема v15).
+        self.convert_prices_action = add("Перевести старі ціни в $", self._convert_prices,
+                                         "dollar", False)
+        self._update_convert_action()
         bar.addSeparator()
         self.dark_action = add("Темна тема", self._toggle_theme, "theme")
         self.dark_action.setCheckable(True)
         self.dark_action.setChecked(self.theme == DARK)
+        # Розпірка з Expanding відсуває курс і назву відділу до правого краю.
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        bar.addWidget(spacer)
+        self.rate_label = QLabel()
+        self.rate_label.setObjectName("rateLabel")
+        self.rate_label.setContentsMargins(8, 0, 8, 0)
+        bar.addWidget(self.rate_label)
         self._add_department_label(bar)
         self._apply_icons()
 
     def _add_department_label(self, bar: QToolBar) -> None:
         """Назва відділу праворуч на панелі дій, щоб її було видно постійно.
 
-        Розпірка з Expanding відсуває напис до правого краю. Колір не
+        Напис стоїть після курсу долара, розпірку ставить _build_toolbar. Колір не
         задається: QLabel бере WindowText з палітри, тож напис читається і в
         світлій, і в темній темі. Змінюється лише шрифт (жирний, на 3 пункти
         більший), бо шрифт від теми не залежить.
@@ -130,9 +158,6 @@ class MainWindow(QMainWindow):
         self.department_label.setObjectName("departmentLabel")
         if not self.department:
             return
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        bar.addWidget(spacer)
         font = self.department_label.font()
         font.setBold(True)
         font.setPointSizeF(font.pointSizeF() + 3)
@@ -264,3 +289,54 @@ class MainWindow(QMainWindow):
         self._update_parts_text()
         # Нова назва позиції могла перейти в рядки специфікації відкритого виробу.
         self._show_in_card(self.items.current_item_id())
+
+    # ---- курс долара ----
+
+    def _update_rate_label(self) -> None:
+        """Напис «1 $ = 45,2247 грн (НБУ, 21.12.2026)» або «курс недоступний»."""
+        current = self.session.services.rates.current
+        error = self.rate_updater.last_error if self.rate_updater else ""
+        if current is None:
+            self.rate_label.setText("Курс $: недоступний")
+            self.rate_label.setToolTip(
+                error or "Курсу НБУ ще немає. Ціни в $ не перераховуються в гривні,"
+                " а ввести ціну в гривнях не можна.")
+            return
+        date = f", {current.date}" if current.date else ""
+        self.rate_label.setText(f"1 $ = {format_rate(current.rate)} грн (НБУ{date})")
+        tip = "Офіційний курс НБУ. Ціни зберігаються в $, у гривнях показуються за цим курсом."
+        if error:
+            tip += f"\nОстаннє оновлення не вдалось: {error}"
+        self.rate_label.setToolTip(tip)
+
+    def _on_rate_updated(self) -> None:
+        self._update_rate_label()
+        self._update_convert_action()
+        # Ціни в картці рахуються за курсом: перемалювати відкритий виріб.
+        self._show_in_card(self.items.current_item_id())
+
+    def _update_convert_action(self) -> None:
+        """Кнопка переведення видна адміністратору, поки є гривневі рядки."""
+        visible = (can_manage_users(self.session.user)
+                   and self.session.services.spec.legacy_price_count() > 0)
+        self.convert_prices_action.setVisible(visible)
+        self.convert_prices_action.setEnabled(self.session.services.rates.current is not None)
+
+    def _convert_prices(self) -> None:
+        services = self.session.services
+        current = services.rates.current
+        count = services.spec.legacy_price_count()
+        if current is None or not count:
+            return
+        if not confirm(self, (
+                f"Перевести ціни {count} рядків специфікації з гривень у долари за курсом"
+                f" НБУ {format_rate(current.rate)} грн за 1 $ ({current.date})?\n\n"
+                "Гривневі суми лишаться в базі, повернути можна. Перед цим бажано"
+                " зробити резервну гілку бази в Neon.")):
+            return
+        ok, done = guarded(self, lambda: services.spec.convert_legacy_prices(self.session.user))
+        if ok:
+            self._update_convert_action()
+            self._show_in_card(self.items.current_item_id())
+            # Після картки: _show_in_card переписує рядок стану.
+            self.status_label.setText(f"Переведено в $ ціни {done} рядків")

@@ -9,6 +9,7 @@ from pathlib import Path
 from ..db import Repositories, open_database
 from .auth_service import AuthService
 from .catalog_service import CatalogService
+from .exchange_rate import ExchangeRates
 from .feedback_service import FeedbackService
 from .folder_service import FolderService
 from .legacy_files import migrate_legacy_files
@@ -30,6 +31,8 @@ class AppServices:
     feedback: FeedbackService
     parts: PartsService
     part_groups: PartGroupService
+    # Поточний курс долара (v15): один об'єкт на CatalogService, SpecService і вікна.
+    rates: ExchangeRates
 
     def close(self) -> None:
         self.repos.db.close()
@@ -48,15 +51,17 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
     if legacy_files_dir is not None:
         migrate_legacy_files(repos, legacy_files_dir)
     media = MediaService(repos, temp_dir, FileStore(files_root))
+    rates = ExchangeRates()
     return AppServices(
         repos=repos,
         auth=AuthService(repos),
-        catalog=CatalogService(repos),
-        spec=SpecService(repos),
+        catalog=CatalogService(repos, rates),
+        spec=SpecService(repos, rates),
         folders=FolderService(repos),
         media=media,
         feedback=FeedbackService(repos),
         # Фото позицій номенклатури пишуться в ту саму спільну папку, що й фото виробів.
         parts=PartsService(repos, media),
         part_groups=PartGroupService(repos),
+        rates=rates,
     )

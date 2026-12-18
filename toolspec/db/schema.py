@@ -74,7 +74,7 @@ import re
 
 from .database import POSTGRES, Database, DatabaseError
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -177,6 +177,13 @@ _MIGRATIONS = {
     # обов'язково є користувачем програми. Наявні вироби лишаються з
     # порожнім автором: підставляти created_by означало б вгадувати.
     14: ["ALTER TABLE items ADD COLUMN author VARCHAR(200) NOT NULL DEFAULT ''"],
+    # v15: ціна рядка специфікації в доларах (прохання Oleksii 18.12.2026:
+    # вводити в грн або $, зберігати в $, показувати в грн за курсом НБУ).
+    # Десятитисячні долара, NULL у всіх наявних рядках: їхня ціна лишається
+    # гривневою в unit_price_cents, поки адміністратор не переведе її
+    # кнопкою (SpecService.convert_legacy_prices). Міграція нічого не
+    # перераховує і не стирає.
+    15: ["ALTER TABLE spec_lines ADD COLUMN unit_price_usd_e4 INTEGER"],
 }
 
 _TABLES = [
@@ -294,7 +301,8 @@ _TABLES = [
         url VARCHAR(1000) NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '',
         to_accounting INTEGER NOT NULL DEFAULT 1,
-        part_id INTEGER REFERENCES catalog_parts(id)
+        part_id INTEGER REFERENCES catalog_parts(id),
+        unit_price_usd_e4 INTEGER
     )
     """,
     """

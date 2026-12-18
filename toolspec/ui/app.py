@@ -21,8 +21,11 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from ..config import load_config, save_database_url, save_files_root, save_theme
+from ..config import (
+    load_config, save_database_url, save_files_root, save_theme, save_usd_rate,
+)
 from ..services import build_services
+from ..services.exchange_rate import rate_from_settings
 from ..services.auth_service import AuthError
 from ..services.db_setup import DatabaseError, is_postgres_url
 from ..services.drive_folder import locate_files_root
@@ -33,19 +36,20 @@ from .common import Session
 from .db_settings_dialog import DbSettingsDialog
 from .login_dialog import GoogleSignInDialog
 from .main_window import MainWindow
+from .rate_updater import RateUpdater
 from .passphrase_dialog import PassphraseDialog
 from .resources import app_icon, resources_dir
 from .theme import LIGHT, apply_theme
 
 
 def open_main_window(session: Session, theme: str = LIGHT,
-                     on_theme_changed=None) -> MainWindow:
+                     on_theme_changed=None, rate_updater=None) -> MainWindow:
     """Створює головне вікно після входу і показує його розгорнутим.
 
     Розгорнуте з рамкою і панеллю задач, а не повноекранний режим: трьом
     панелям потрібна вся ширина екрана, але кнопки вікна мають лишатись.
     """
-    window = MainWindow(session, theme, on_theme_changed)
+    window = MainWindow(session, theme, on_theme_changed, rate_updater=rate_updater)
     window.showMaximized()
     return window
 
@@ -163,9 +167,15 @@ def run(base_dir: Path) -> int:
             except AuthError as exc:
                 QMessageBox.information(None, "ToolSpec", str(exc))
                 return 0
+            # Курс долара: спершу останній збережений, щоб ціни в гривнях були
+            # видні одразу й без мережі; свіжий курс НБУ приходить у фоні.
+            services.rates.set(rate_from_settings(config.usd_rate, config.usd_rate_date))
+            updater = RateUpdater(services.rates, on_saved=lambda r: save_usd_rate(
+                base_dir, r.rate, r.date))
             window = open_main_window(  # noqa: F841 (тримає вікно живим)
                 Session(services, user), theme,
                 lambda name: save_theme(base_dir, name),
+                rate_updater=updater,
             )
             return app.exec()
         finally:

@@ -6,6 +6,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
+from toolspec.services.exchange_rate import UsdRate  # noqa: E402
 from toolspec.ui.common import Session  # noqa: E402
 from toolspec.ui.main_window import MainWindow  # noqa: E402
 from toolspec.ui.parts_dialog import PartEditDialog, PartsDialog  # noqa: E402
@@ -65,16 +66,19 @@ def test_spec_line_dialog_lists_only_approved(qapp, services, admin, designer, n
     services.parts.propose(admin, name="Гвинт М3х25", unit="шт", unit_price_cents=120,
                            url="https://example.com/m3")
     services.parts.propose(designer, name="Гайка М3")  # чекає схвалення
+    # Ціна позиції гривнева (з міграції v11), підставляється лише за наявного курсу.
+    services.rates.set(UsdRate(40.0, "18.12.2026"))
     dialog = SpecLineDialog(Session(services, designer))
     names = [dialog.name_combo.itemText(i) for i in range(dialog.name_combo.count())]
     assert names == ["Гвинт М3х25"]
     assert dialog.name_combo.currentText() == ""  # новий рядок: нічого не вибрано
 
     dialog.name_combo.setCurrentIndex(0)  # вибір підставляє ціну і посилання з позиції
-    assert dialog.price_edit.text() == "1,20"
+    assert dialog.price_edit.text() == "1,20" and dialog.currency() == "UAH"
     assert dialog.url_edit.text() == "https://example.com/m3"
     values = dialog.values()
     assert values["part_id"] and "name" not in values and "designation" not in values
+    assert values["price_uah_cents"] == 120
 
     dialog.name_combo.setEditText("гвинт м3х25")  # набрано руками, інший регістр
     assert dialog.values()["part_id"] == values["part_id"]

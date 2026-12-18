@@ -160,6 +160,17 @@ def _nut(p: QPainter) -> None:
     p.drawEllipse(QPointF(12, 12), 3.5, 3.5)
 
 
+def _dollar(p: QPainter) -> None:
+    """Переведення цін у долари: знак $ (S з двох дуг і вертикальна риска)."""
+    s = QPainterPath()
+    s.moveTo(17, 7.5)
+    s.cubicTo(15.5, 5.5, 7, 5, 7, 9)
+    s.cubicTo(7, 12.5, 17, 11.5, 17, 15.5)
+    s.cubicTo(17, 19.5, 8.5, 19, 7, 16.5)
+    p.drawPath(s)
+    p.drawLine(QPointF(12, 3), QPointF(12, 21))
+
+
 # Назва іконки -> функція малювання. Назви використовує main_window.py.
 _PAINTERS: dict[str, Painter] = {
     "new": _doc_plus,
@@ -171,6 +182,7 @@ _PAINTERS: dict[str, Painter] = {
     "users": _users,
     "parts": _nut,
     "theme": _moon,
+    "dollar": _dollar,
 }
 
 ICON_NAMES = tuple(_PAINTERS)

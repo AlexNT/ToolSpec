@@ -17,18 +17,37 @@ revision_components з давніми записами лишилась у ба�
 не вводиться; у старих рядках воно лишилось і показується, якщо не порожнє.
 Тип, одиницю, ціну і посилання інтерфейс підставляє з позиції, але в
 рядку їх можна змінити.
+
+Ціна з 18.12.2026 (схема v15, прохання Oleksii) зберігається в доларах,
+у unit_price_usd_e4 (десятитисячні долара). Інтерфейс передає або
+price_usd_e4 (ввели в $, нічого не перераховується), або price_uah_cents
+(ввели в грн, перераховується за поточним курсом НБУ з ExchangeRates).
+Гривнева сума на момент введення пишеться в unit_price_cents для довідки.
+Старі рядки з unit_price_usd_e4 = NULL лишаються гривневими, поки
+адміністратор не переведе їх convert_legacy_prices. Голий unit_price_cents
+без валюти лишився для тестів і дає такий самий старий гривневий рядок.
 """
 
 from __future__ import annotations
 
 from ..db import Repositories
-from ..models import LINE_TYPE_LABELS, CatalogPart, SpecLine, User
+from ..models import (
+    LINE_TYPE_LABELS, CatalogPart, SpecLine, User, uah_cents_to_usd_e4, usd_e4_to_uah_cents,
+)
+from .exchange_rate import ExchangeRates
 from .guards import CatalogError, require_revision_editable
+from .permissions import AccessDenied, can_manage_users
+
+# Текст помилки, коли ціну в гривнях нема за чим перерахувати.
+NO_RATE_MESSAGE = ("Курс долара недоступний, тому ціну в гривнях перерахувати не можна."
+                   " Введіть її в доларах або спробуйте пізніше, коли з'явиться мережа.")
 
 
 class SpecService:
-    def __init__(self, repos: Repositories):
+    def __init__(self, repos: Repositories, rates: ExchangeRates | None = None):
         self.repos = repos
+        # Спільний з CatalogService і вікнами об'єкт: курс оновлює ui/rate_updater.py.
+        self.rates = rates if rates is not None else ExchangeRates()
 
     # ---- специфікація ----
 
@@ -55,6 +74,7 @@ class SpecService:
             raise CatalogError("Кількість має бути більше нуля")
         if "unit_price_cents" in fields and int(fields["unit_price_cents"]) < 0:
             raise CatalogError("Ціна не може бути від'ємною")
+        self._convert_price(fields)
         if "line_type" in fields and fields["line_type"] not in LINE_TYPE_LABELS:
             raise CatalogError(f"Невідомий тип рядка: {fields['line_type']}")
         url = fields.get("url", "").strip()
@@ -66,6 +86,59 @@ class SpecService:
             # bool у 0/1: колонка INTEGER, а psycopg не перетворює bool на ціле.
             fields["to_accounting"] = 1 if fields["to_accounting"] else 0
         return fields
+
+    def _convert_price(self, fields: dict) -> None:
+        """Перетворює ціну з інтерфейсу (price_usd_e4 або price_uah_cents) на колонки бази.
+
+        Ціна в $ пишеться як є. Ціна в грн ділиться на поточний курс; без
+        курсу CatalogError. unit_price_cents отримує гривневу суму на момент
+        введення (за курсом, а без курсу 0), вона лише для довідки.
+        """
+        usd = fields.pop("price_usd_e4", None)
+        uah = fields.pop("price_uah_cents", None)
+        if usd is None and "unit_price_usd_e4" in fields:
+            usd = fields.pop("unit_price_usd_e4")
+        if usd is not None and uah is not None:
+            raise CatalogError("Ціну задано і в грн, і в $; має бути щось одне")
+        rate = self.rates.rate
+        if uah is not None:
+            uah = int(uah)
+            if uah < 0:
+                raise CatalogError("Ціна не може бути від'ємною")
+            if rate is None:
+                raise CatalogError(NO_RATE_MESSAGE)
+            fields["unit_price_usd_e4"] = uah_cents_to_usd_e4(uah, rate)
+            fields["unit_price_cents"] = uah
+        elif usd is not None:
+            usd = int(usd)
+            if usd < 0:
+                raise CatalogError("Ціна не може бути від'ємною")
+            fields["unit_price_usd_e4"] = usd
+            fields["unit_price_cents"] = usd_e4_to_uah_cents(usd, rate) if rate else 0
+
+    # ---- переведення старих цін (v15) ----
+
+    def legacy_price_count(self) -> int:
+        """Скільки рядків ще мають ціну в гривнях (до схеми v15)."""
+        return len(self.repos.spec.legacy_prices())
+
+    def convert_legacy_prices(self, user: User) -> int:
+        """Переводить усі гривневі ціни рядків у $ за поточним курсом. Повертає кількість.
+
+        Лише адміністратор і лише за наявного курсу. Гривнева сума лишається в
+        unit_price_cents, тож повернути можна: UPDATE spec_lines SET
+        unit_price_usd_e4 = NULL для потрібних рядків. Усе в одній транзакції.
+        """
+        if not can_manage_users(user):
+            raise AccessDenied("Переводити ціни в долари може лише адміністратор")
+        rate = self.rates.rate
+        if rate is None:
+            raise CatalogError("Курс долара недоступний, переводити ціни нема за чим")
+        with self.repos.db.transaction():
+            legacy = self.repos.spec.legacy_prices()
+            for line_id, cents in legacy:
+                self.repos.spec.set_usd_price(line_id, uah_cents_to_usd_e4(cents, rate))
+        return len(legacy)
 
     def add_line(self, user: User, revision_id: int, **fields) -> int:
         require_revision_editable(self.repos, user, revision_id)

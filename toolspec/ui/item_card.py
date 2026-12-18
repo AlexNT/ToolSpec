@@ -124,9 +124,15 @@ class OverviewTab(QWidget):
         self.labels["author"].setText(item.author or "-")
         self.labels["added_by"].setText(item.author_full or "-")
         self.description.setText(item.description or "-")
-        # Ціна рахується щоразу заново зі специфікації.
+        # Ціна рахується щоразу заново зі специфікації, у гривнях за поточним
+        # курсом НБУ (ціни рядків у $, схема v15). None: курсу немає.
         ok, cents = guarded(self, lambda: catalog.compute_price(item_id))
-        self.labels["price"].setText(f"{format_money(cents)} грн" if ok else "-")
+        if not ok:
+            self.labels["price"].setText("-")
+        elif cents is None:
+            self.labels["price"].setText("курс $ недоступний")
+        else:
+            self.labels["price"].setText(f"{format_money(cents)} грн")
         self.notes_edit.setPlainText(rev.notes)
         editable = self.session.can_edit_item(item_id)
         self.notes_edit.setReadOnly(not editable)

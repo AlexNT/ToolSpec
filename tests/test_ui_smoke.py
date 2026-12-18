@@ -16,6 +16,7 @@ from toolspec.ui.common import Session  # noqa: E402
 from toolspec.ui.items_panel import COL_ADDED_BY, COL_AUTHOR, COL_LOCK, COL_RATING  # noqa: E402
 from toolspec.ui.login_dialog import GoogleSignInDialog  # noqa: E402
 from toolspec.ui.main_window import MainWindow  # noqa: E402
+from toolspec.ui.spec_tab import _URL_COL  # noqa: E402
 from toolspec.ui.users_dialog import UsersDialog  # noqa: E402
 
 
@@ -46,7 +47,7 @@ def test_main_window_for_designer(qapp, services, designer, photo_file):
     assert window.card.overview.labels["price"].text() == "15,00 грн"
     assert window.card.spec.table.rowCount() == 1
     # Посилання в самій таблиці специфікації, окремої вкладки немає.
-    assert window.card.spec.table.item(0, 8).text() == "https://example.com/r"
+    assert window.card.spec.table.item(0, _URL_COL).text() == "https://example.com/r"
     assert not hasattr(window.card, "links")
     assert window.card.photos.list.count() == 1
     assert window.card.spec.add_btn.isEnabled()
