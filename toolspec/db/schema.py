@@ -38,6 +38,8 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   позиції, а при перейменуванні позиції оновлює і рядки з цим part_id.
   photo_file_id (v12): фото позиції, посилання на files.id або NULL.
   group_id (v13): група номенклатури (part_groups.id) або NULL, «без групи».
+  name_key (v16): ключ унікальності назви (models.part_name_key), на ньому
+  UNIQUE індекс ux_parts_name_key; пише лише PartsRepo.
 - part_groups (v13): групи і підгрупи номенклатури, дерево довільної
   вкладеності, як folders для виробів (parent_id NULL у груп верхнього
   рівня). Позиція належить одній групі будь-якого рівня.
@@ -73,12 +75,14 @@ from __future__ import annotations
 import re
 
 from .database import POSTGRES, Database, DatabaseError
+from .part_name_keys import fill_part_name_keys
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
 # PostgreSQL і не чіпає наявні рядки, тому міграція безпечна для даних.
+# Крок може бути й функцією f(db), якщо SQL не вистачає (див. v16).
 _MIGRATIONS = {
     # v2: прапорець «редагування закрито адміністратором» на виробі.
     2: ["ALTER TABLE items ADD COLUMN edit_locked INTEGER NOT NULL DEFAULT 0"],
@@ -184,6 +188,15 @@ _MIGRATIONS = {
     # кнопкою (SpecService.convert_legacy_prices). Міграція нічого не
     # перераховує і не стирає.
     15: ["ALTER TABLE spec_lines ADD COLUMN unit_price_usd_e4 INTEGER"],
+    # v16: назва номенклатури унікальна і на рівні бази (прохання Oleksii
+    # 18.12.2026). name_key = models.part_name_key(name), рахує Python, тому
+    # другий крок функція, а не SQL (див. part_name_keys.py: там же обробка
+    # наявних дублів без втрати даних). UNIQUE індекс ux_parts_name_key у
+    # _INDEXES, він створюється після заповнення ключів.
+    16: [
+        "ALTER TABLE catalog_parts ADD COLUMN name_key VARCHAR(400) NOT NULL DEFAULT ''",
+        fill_part_name_keys,
+    ],
 }
 
 _TABLES = [
@@ -283,7 +296,8 @@ _TABLES = [
         approved_by INTEGER REFERENCES users(id),
         approved_at VARCHAR(32) NOT NULL DEFAULT '',
         photo_file_id INTEGER,
-        group_id INTEGER REFERENCES part_groups(id)
+        group_id INTEGER REFERENCES part_groups(id),
+        name_key VARCHAR(400) NOT NULL DEFAULT ''
     )
     """,
     """
@@ -376,6 +390,8 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_spec_part ON spec_lines(part_id)",
     "CREATE INDEX IF NOT EXISTS ix_parts_group ON catalog_parts(group_id)",
     "CREATE INDEX IF NOT EXISTS ix_part_groups_parent ON part_groups(parent_id)",
+    # v16: одна назва номенклатури без урахування регістру і зайвих пробілів.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_parts_name_key ON catalog_parts(name_key)",
     # Одна пошта не може належати двом користувачам. Частковий індекс
     # (WHERE) однаково працює в SQLite і PostgreSQL і пропускає порожні.
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users(email) WHERE email <> ''",
@@ -485,9 +501,12 @@ def _create_or_migrate(db: Database) -> None:
         else:
             version = int(row["version"])
             for target in range(version + 1, SCHEMA_VERSION + 1):
-                for sql in _MIGRATIONS.get(target, []):
-                    if not _column_already_added(db, sql):
-                        db.execute(sql)
+                for step in _MIGRATIONS.get(target, []):
+                    if callable(step):
+                        # Крок, якому потрібен Python (v16: ключі назв).
+                        step(db)
+                    elif not _column_already_added(db, step):
+                        db.execute(step)
                 db.execute("UPDATE schema_info SET version = ?", (target,))
         for ddl in _INDEXES:
             db.execute(ddl)

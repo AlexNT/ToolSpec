@@ -1,18 +1,30 @@
 """Доступ до номенклатури (таблиця catalog_parts, з v11).
 
 Правила (хто пропонує, хто схвалює, унікальність назви) перевіряє
-services/parts_service.py, тут лише SQL.
+services/parts_service.py, тут лише SQL. Колонку name_key (v16) пише
+лише цей модуль: на ній стоїть UNIQUE індекс ux_parts_name_key, останній
+захист від двох однакових назв, якщо двоє додадуть позицію одночасно.
 """
 
 from __future__ import annotations
 
-from ..models import PART_APPROVED, CatalogPart
+from ..models import PART_APPROVED, CatalogPart, part_name_key
 from .database import Database
 from .timeutil import now_iso
 
 # Поля, які людина вводить у формі позиції. status і авторів пишуть окремі методи.
 # group_id (v13): група номенклатури, None означає «без групи».
 _PART_COLUMNS = ("name", "line_type", "unit", "unit_price_cents", "url", "note", "group_id")
+
+
+
+def _with_key(values: dict) -> dict:
+    """Додає name_key (v16), якщо змінюється назва. Ключ пишеться лише тут,
+    тому всі вставки й перейменування проходять через add і update."""
+    if "name" in values:
+        values["name_key"] = part_name_key(values["name"])
+    return values
+
 
 _SELECT = (
     "SELECT p.*, COALESCE(u.login, '') AS proposer_login FROM catalog_parts p"
@@ -36,7 +48,7 @@ class PartsRepo:
 
     def add(self, status: str, user_id: int | None, **fields) -> int:
         """Нова позиція. Схвалена одразу отримує approved_by/approved_at від того ж user_id."""
-        values = {k: fields[k] for k in _PART_COLUMNS if k in fields}
+        values = _with_key({k: fields[k] for k in _PART_COLUMNS if k in fields})
         now = now_iso()
         approved = status == PART_APPROVED
         cols = [*values.keys(), "status", "proposed_by", "created_at", "approved_by", "approved_at"]
@@ -46,6 +58,11 @@ class PartsRepo:
         return self.db.insert(
             f"INSERT INTO catalog_parts ({', '.join(cols)}) VALUES ({marks}) RETURNING id", params
         )
+
+    def find_by_key(self, key: str) -> CatalogPart | None:
+        """Позиція з таким ключем назви (part_name_key) або None."""
+        row = self.db.query_one(f"{_SELECT} WHERE p.name_key = ?", (key,))
+        return _to_part(row) if row else None
 
     def get(self, part_id: int) -> CatalogPart | None:
         row = self.db.query_one(f"{_SELECT} WHERE p.id = ?", (part_id,))
@@ -64,7 +81,7 @@ class PartsRepo:
         return sorted((_to_part(r) for r in rows), key=lambda p: p.name.lower())
 
     def update(self, part_id: int, **fields) -> None:
-        values = {k: fields[k] for k in _PART_COLUMNS if k in fields}
+        values = _with_key({k: fields[k] for k in _PART_COLUMNS if k in fields})
         if not values:
             return
         assignments = ", ".join(f"{k} = ?" for k in values)

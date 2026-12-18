@@ -1,5 +1,6 @@
-"""Фото виробу: сітка мініатюр виробу і деталей, збільшений перегляд у
-окремому вікні, додавання з файлу або з буфера обміну (кнопка чи Ctrl+V).
+"""Фото виробу: сітка мініатюр, збільшений перегляд у окремому вікні,
+додавання фото самого виробу з файлу або з буфера обміну (кнопка чи Ctrl+V).
+Фото деталей з 18.12.2026 тут не додаються, вони в позиціях номенклатури.
 
 З 18.12.2026 (прохання Oleksii) це не окрема вкладка картки, а нижня
 частина вкладки «Загальне» (`item_card.OverviewTab`). Клас лишився
@@ -18,7 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
 from PySide6.QtGui import QIcon, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+    QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -97,19 +98,21 @@ class PhotosTab(QWidget):
         self.list.setSpacing(4)
         self.preview = QLabel("Немає фото")
         self.preview.setWordWrap(True)
-        # Фото прив'язується до виробу загалом або до рядка специфікації.
-        self.target_combo = QComboBox()
+        # Тут додаються лише фото самого виробу (прохання Oleksii 18.12.2026):
+        # фото деталей тепер живуть у позиціях номенклатури, тож вибору
+        # «До чого» немає. Старі фото, колись прив'язані до рядків
+        # специфікації, показуються з підписом «Деталь: ...», їх можна
+        # переглянути й видалити, але нових таких програма не створює.
         self.add_btn = QPushButton("Додати фото")
         self.paste_btn = QPushButton("Вставити з буфера")
         self.paste_btn.setToolTip("Ctrl+V, коли фокус на фото, робить те саме")
         self.delete_btn = QPushButton("Видалити фото")
 
         buttons = QHBoxLayout()
-        buttons.addWidget(QLabel("До чого:"))
-        buttons.addWidget(self.target_combo, 1)
+        buttons.addStretch(1)
         for btn in (self.add_btn, self.paste_btn, self.delete_btn):
             buttons.addWidget(btn)
-        self._edit_widgets = (self.target_combo, self.add_btn, self.paste_btn, self.delete_btn)
+        self._edit_widgets = (self.add_btn, self.paste_btn, self.delete_btn)
         for widget in self._edit_widgets:
             widget.setVisible(session.can_edit)
         layout = QVBoxLayout(self)
@@ -145,20 +148,18 @@ class PhotosTab(QWidget):
         self.photos.clear()
         self.errors.clear()
         self.pixmaps.clear()
-        self.target_combo.clear()
-        self.target_combo.addItem("Виріб загалом", None)
         if not self.revision_id:
             self._show_preview()
             return
         line_names = {}
         for line in self.session.services.spec.list_lines(self.revision_id):
             line_names[line.id] = f"{line.designation} {line.name}".strip()
-            self.target_combo.addItem(f"Деталь: {line_names[line.id]}", line.id)
         for photo in media.list_photos(self.revision_id):
             self.photos[photo.id] = photo
-            title = photo.caption or (
-                line_names.get(photo.spec_line_id, "") if photo.spec_line_id else "Виріб"
-            )
+            title = photo.caption or "Виріб"
+            if photo.spec_line_id:
+                # Старе фото деталі: назва рядка, щоб не сплутати з фото виробу.
+                title = f"Деталь: {photo.caption or line_names.get(photo.spec_line_id, '')}"
             pixmap = self._pixmap(photo)
             self.pixmaps[photo.id] = pixmap
             icon = (QIcon(pixmap.scaled(_THUMB, Qt.AspectRatioMode.KeepAspectRatio))
@@ -243,10 +244,9 @@ class PhotosTab(QWidget):
         if not files:
             return
         caption, _ = QInputDialog.getText(self, "Фото", "Підпис (можна залишити порожнім):")
-        spec_line_id = self.target_combo.currentData()
         for path in files:
             guarded(self, lambda p=path: self.session.services.media.add_photo(
-                self.session.user, self.revision_id, Path(p), caption.strip(), spec_line_id))
+                self.session.user, self.revision_id, Path(p), caption.strip(), None))
         self._fill()
 
     def paste(self) -> bool:
@@ -257,15 +257,14 @@ class PhotosTab(QWidget):
         if found is None:
             guarded(self, self._no_image)
             return False
-        spec_line_id = self.target_combo.currentData()
         media = self.session.services.media
         if isinstance(found, Path):
             ok, _ = guarded(self, lambda: media.add_photo(
-                self.session.user, self.revision_id, found, "", spec_line_id))
+                self.session.user, self.revision_id, found, "", None))
         else:
             data, suffix = found
             ok, _ = guarded(self, lambda: media.add_photo_data(
-                self.session.user, self.revision_id, data, suffix, "", spec_line_id))
+                self.session.user, self.revision_id, data, suffix, "", None))
         if ok:
             self._fill()
             self.list.setCurrentRow(self.list.count() - 1)

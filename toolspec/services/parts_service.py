@@ -9,9 +9,13 @@
   поки її не схвалили, конструктор може відкликати (видалити);
 - перегляд нічого не змінює.
 
-Назва позиції унікальна без урахування регістру серед усіх позицій,
-включно з тими, що чекають схвалення: інакше двоє запропонували б те саме.
-Порівняння в Python, бо LOWER у SQLite не знає кирилиці.
+Назва позиції унікальна без урахування регістру і зайвих пробілів серед
+усіх позицій, включно з тими, що чекають схвалення: інакше двоє
+запропонували б те саме. Порівнюється ключ models.part_name_key, той самий,
+що з v16 лежить у catalog_parts.name_key під UNIQUE індексом. Сервіс
+перевіряє заздалегідь, щоб дати зрозуміле повідомлення; індекс ловить
+випадок, коли двоє додали ту саму назву одночасно, і його помилку
+_unique_name перекладає в таке саме повідомлення.
 
 Видалити схвалену позицію можна лише, коли на неї не посилається жоден
 рядок специфікації: інакше рядок лишився б без джерела назви.
@@ -38,8 +42,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from ..db import Repositories
-from ..models import LINE_TYPE_LABELS, PART_APPROVED, PART_PENDING, CatalogPart, User
+from ..db.database import is_unique_violation
+from ..models import (
+    LINE_TYPE_LABELS, PART_APPROVED, PART_PENDING, CatalogPart, User, normalize_part_name,
+    part_name_key,
+)
 from .guards import CatalogError
 from .media_limits import check_photo
 from .media_service import MediaService
@@ -91,14 +101,14 @@ class PartsService:
     def _validate(self, fields: dict, own_id: int | None = None) -> dict:
         values = dict(fields)
         if "name" in values:
-            values["name"] = " ".join(values["name"].split())  # зайві пробіли всередині теж
+            values["name"] = normalize_part_name(values["name"])  # зайві пробіли всередині теж
             if not values["name"]:
                 raise CatalogError("Назва позиції обов'язкова")
-            lowered = values["name"].lower()
-            for part in self.repos.parts.list():
-                if part.id != own_id and part.name.lower() == lowered:
-                    state = " (чекає схвалення)" if part.is_pending else ""
-                    raise CatalogError(f"Позиція «{part.name}» уже є в каталозі{state}")
+            if len(values["name"]) > 300:  # catalog_parts.name VARCHAR(300)
+                raise CatalogError("Назва позиції довша за 300 символів")
+            same = self.repos.parts.find_by_key(part_name_key(values["name"]))
+            if same is not None and same.id != own_id:
+                raise CatalogError(_taken_message(same))
         if "line_type" in values and values["line_type"] not in LINE_TYPE_LABELS:
             raise CatalogError(f"Невідомий тип позиції: {values['line_type']}")
         if "unit" in values:
@@ -126,7 +136,11 @@ class PartsService:
         if "name" not in fields:
             raise CatalogError("Назва позиції обов'язкова")
         status = PART_APPROVED if can_moderate_parts(user) else PART_PENDING
-        part_id = self.repos.parts.add(status, user.id, **self._validate(fields))
+        values = self._validate(fields)
+        # Транзакція, щоб при порушенні UNIQUE база відкотила запит
+        # (PostgreSQL інакше лишив би з'єднання в перерваній транзакції).
+        with _unique_name(values), self.repos.db.transaction():
+            part_id = self.repos.parts.add(status, user.id, **values)
         return self.get(part_id)
 
     def copy_name(self, part_id: int) -> str:
@@ -136,12 +150,12 @@ class PartsService:
         серед усіх позицій, включно з тими, що чекають схвалення.
         """
         base = self.get(part_id).name
-        taken = {p.name.lower() for p in self.repos.parts.list()}
+        taken = {part_name_key(p.name) for p in self.repos.parts.list()}
         number = 1
         while True:
             tail = COPY_SUFFIX if number == 1 else f"{COPY_SUFFIX} {number}"
             candidate = f"{base} ({tail})"
-            if candidate.lower() not in taken:
+            if part_name_key(candidate) not in taken:
                 return candidate
             number += 1
 
@@ -166,8 +180,9 @@ class PartsService:
         if "name" not in values:
             values["name"] = self.copy_name(part_id)
         status = PART_APPROVED if can_moderate_parts(user) else PART_PENDING
-        with self.repos.db.transaction():
-            new_id = self.repos.parts.add(status, user.id, **self._validate(values))
+        values = self._validate(values)
+        with _unique_name(values), self.repos.db.transaction():
+            new_id = self.repos.parts.add(status, user.id, **values)
             if source.photo_file_id is not None:
                 self.repos.parts.set_photo(new_id, source.photo_file_id)
         return self.get(new_id)
@@ -186,7 +201,7 @@ class PartsService:
         self._require_moderator(user)
         part = self.get(part_id)
         values = self._validate(fields, own_id=part_id)
-        with self.repos.db.transaction():
+        with _unique_name(values), self.repos.db.transaction():
             self.repos.parts.update(part_id, **values)
             if "name" in values and values["name"] != part.name:
                 self.repos.parts.rename_in_spec(part_id, values["name"])
@@ -250,3 +265,24 @@ class PartsService:
     def _require_moderator(user: User) -> None:
         if not can_moderate_parts(user):
             raise AccessDenied("Схвалювати і правити номенклатуру може лише адміністратор")
+
+
+def _taken_message(part: CatalogPart) -> str:
+    state = " (чекає схвалення)" if part.is_pending else ""
+    return f"Позиція «{part.name}» уже є в каталозі{state}"
+
+
+@contextmanager
+def _unique_name(values: dict):
+    """Перекладає порушення UNIQUE індексу назви (v16) у CatalogError.
+
+    Так буває, лише коли хтось інший додав ту саму назву між перевіркою в
+    _validate і записом. Транзакцію вже відкотила база, нічого не записано.
+    """
+    try:
+        yield
+    except Exception as exc:
+        if not is_unique_violation(exc):
+            raise
+        name = values.get("name", "")
+        raise CatalogError(f"Позиція «{name}» уже є в каталозі") from exc

@@ -23,6 +23,12 @@
 ще не переведеного в $, там «-», а гривнева ціна береться як була.
 Без курсу гривні для рядків у $ не рахуються: у клітинках «-», а сума
 показує, що курсу немає, замість неповного числа.
+
+Кнопки «Звіт PDF» (повний, з фото) і «Звіт скорочений» (18.12.2026,
+прохання Oleksii) видно всім ролям: звіт лише читає специфікацію. Сама
+робота в ui/report_export.py.
+
+Копіювання і вставка рядків (контекстне меню таблиці) у spec_clipboard.py.
 """
 
 from __future__ import annotations
@@ -36,6 +42,8 @@ from PySide6.QtWidgets import (
 
 from ..models import SpecLine, format_money, format_usd
 from .common import Session, confirm, guarded
+from .report_export import export_spec_report
+from .spec_clipboard import SpecCopyActions
 from .spec_line_dialog import SpecLineDialog
 
 _HEADERS = ["№", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
@@ -77,10 +85,17 @@ class SpecTab(QWidget):
         self.add_btn = QPushButton("Додати")
         self.edit_btn = QPushButton("Змінити")
         self.delete_btn = QPushButton("Видалити")
+        self.report_btn = QPushButton("Звіт PDF...")
+        self.report_btn.setToolTip("Повний звіт: фото виробу і позицій, посилання, примітки")
+        self.short_report_btn = QPushButton("Звіт скорочений...")
+        self.short_report_btn.setToolTip("Назва, кількість, одиниця, ціна і сума, без фото")
 
         buttons = QHBoxLayout()
         for btn in (self.add_btn, self.edit_btn, self.delete_btn):
             btn.setVisible(session.can_edit)
+            buttons.addWidget(btn)
+        for btn in (self.report_btn, self.short_report_btn):
+            btn.setEnabled(False)
             buttons.addWidget(btn)
         buttons.addStretch(1)
         buttons.addWidget(self.total_label)
@@ -91,18 +106,25 @@ class SpecTab(QWidget):
         self.add_btn.clicked.connect(self._add)
         self.edit_btn.clicked.connect(self._edit)
         self.delete_btn.clicked.connect(self._delete)
+        self.report_btn.clicked.connect(lambda: self._report(full=True))
+        self.short_report_btn.clicked.connect(lambda: self._report(full=False))
         self.table.cellClicked.connect(self._on_click)
         self.table.cellDoubleClicked.connect(self._on_double_click)
         # Курсор-рука над підписом посилання, як у браузері. cellEntered
         # приходить лише з увімкненим стеженням за мишею.
         self.table.setMouseTracking(True)
         self.table.cellEntered.connect(self._on_cell_entered)
+        # Контекстне меню «Копіювати позицію / Вставити» і Ctrl+C, Ctrl+V
+        # (18.12.2026), див. spec_clipboard.py.
+        self.copy_actions = SpecCopyActions(self)
 
     def show_revision(self, revision_id: int, editable: bool) -> None:
         self.revision_id = revision_id
         self.editable = editable
         for btn in (self.add_btn, self.edit_btn, self.delete_btn):
             btn.setEnabled(editable)
+        for btn in (self.report_btn, self.short_report_btn):
+            btn.setEnabled(bool(revision_id))
         self._fill()
 
     def _fill(self) -> None:
@@ -140,6 +162,15 @@ class SpecTab(QWidget):
         else:
             self.total_label.setText(
                 f"Разом за специфікацією: {format_money(sum(totals))} грн")
+
+    def _report(self, full: bool) -> None:
+        """Звіт по виробу, чия специфікація зараз відкрита."""
+        if not self.revision_id:
+            return
+        ok, revision = guarded(self, lambda: self.session.services.catalog.get_revision(
+            self.revision_id))
+        if ok:
+            export_spec_report(self, self.session, revision.item_id, full)
 
     def _current_line(self) -> SpecLine | None:
         row = self.table.currentRow()

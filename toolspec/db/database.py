@@ -43,6 +43,14 @@ class DatabaseError(Exception):
     """
 
 
+def is_unique_violation(exc: BaseException) -> bool:
+    """Чи помилка драйвера означає порушення UNIQUE (SQLite або PostgreSQL)."""
+    if isinstance(exc, sqlite3.IntegrityError):
+        return "UNIQUE" in str(exc)
+    # SQLSTATE 23505 unique_violation; атрибут є в помилок psycopg.
+    return getattr(exc, "sqlstate", None) == "23505"
+
+
 def is_postgres_url(url: str) -> bool:
     return url.startswith(("postgresql://", "postgres://"))
 

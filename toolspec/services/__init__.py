@@ -17,6 +17,7 @@ from .file_store import FileStore
 from .media_service import MediaService
 from .part_group_service import PartGroupService
 from .parts_service import PartsService
+from .report_service import ReportService
 from .spec_service import SpecService
 
 
@@ -33,6 +34,8 @@ class AppServices:
     part_groups: PartGroupService
     # Поточний курс долара (v15): один об'єкт на CatalogService, SpecService і вікна.
     rates: ExchangeRates
+    # Звіти по специфікації (дані без Qt; PDF у toolspec/export/spec_pdf.py).
+    reports: ReportService
 
     def close(self) -> None:
         self.repos.db.close()
@@ -52,16 +55,20 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
         migrate_legacy_files(repos, legacy_files_dir)
     media = MediaService(repos, temp_dir, FileStore(files_root))
     rates = ExchangeRates()
+    catalog = CatalogService(repos, rates)
+    folders = FolderService(repos)
+    # Фото позицій номенклатури пишуться в ту саму спільну папку, що й фото виробів.
+    parts = PartsService(repos, media)
     return AppServices(
         repos=repos,
         auth=AuthService(repos),
-        catalog=CatalogService(repos, rates),
+        catalog=catalog,
         spec=SpecService(repos, rates),
-        folders=FolderService(repos),
+        folders=folders,
         media=media,
         feedback=FeedbackService(repos),
-        # Фото позицій номенклатури пишуться в ту саму спільну папку, що й фото виробів.
-        parts=PartsService(repos, media),
+        parts=parts,
         part_groups=PartGroupService(repos),
         rates=rates,
+        reports=ReportService(repos, catalog, folders, media, parts, rates),
     )

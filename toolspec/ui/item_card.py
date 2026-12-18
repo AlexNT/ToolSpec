@@ -199,9 +199,11 @@ class ItemCard(QTabWidget):
                 _log.warning("Вкладку картки не оновлено", exc_info=True)
 
     def _on_spec_changed(self) -> None:
-        # Специфікація впливає на ціну і список деталей для фото.
+        # Специфікація впливає на ціну і на підписи старих фото деталей.
+        # Право правки беремо наново: раніше тут стояло True, і після правки
+        # специфікації кнопки фото вмикались навіть там, де правити не можна.
         self.overview.show_item(self.item_id)
-        self.photos.show_revision(self.revision_id, True)
+        self.photos.show_revision(self.revision_id, self.session.can_edit_item(self.item_id))
         self.changed.emit()
 
     def _on_feedback_changed(self) -> None:

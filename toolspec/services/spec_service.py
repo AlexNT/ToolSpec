@@ -26,6 +26,14 @@ price_usd_e4 (ввели в $, нічого не перераховується)
 Старі рядки з unit_price_usd_e4 = NULL лишаються гривневими, поки
 адміністратор не переведе їх convert_legacy_prices. Голий unit_price_cents
 без валюти лишився для тестів і дає такий самий старий гривневий рядок.
+
+Копіювання рядків (18.12.2026, прохання Oleksii): copy_fields робить з
+рядка словник полів, інтерфейс кладе його в буфер обміну
+(ui/spec_clipboard.py), paste_lines додає такі словники в специфікацію
+іншого чи того самого виробу. Копіюється посилання на позицію
+номенклатури, кількість, одиниця, ціна (у $ як є, стара гривнева теж як
+є, без перерахунку), посилання, примітка, «Бухг.» і тип; номер рядка
+новий, у кінці специфікації, у тому ж порядку. Фото рядків не копіюються.
 """
 
 from __future__ import annotations
@@ -158,6 +166,56 @@ class SpecService:
         with self.repos.db.transaction():
             self.repos.spec.delete_line(line_id)  # фото деталі видаляються каскадом
             self.repos.files.delete_orphans()
+
+    # ---- копіювання і вставка рядків ----
+
+    @staticmethod
+    def copy_fields(line: SpecLine) -> dict:
+        """Поля рядка для буфера обміну: усе, що потрібно paste_lines.
+
+        name лише для повідомлень про пропущені рядки: при вставці назва
+        береться з позиції номенклатури, як і при звичайному додаванні.
+        """
+        fields = {
+            "part_id": line.part_id, "name": line.name, "quantity": line.quantity,
+            "unit": line.unit, "url": line.url, "note": line.note,
+            "to_accounting": bool(line.to_accounting), "line_type": line.line_type,
+        }
+        if line.is_usd:
+            fields["price_usd_e4"] = line.unit_price_usd_e4
+        else:
+            # Старий гривневий рядок лишається гривневим: без курсу і без
+            # перерахунку, як у джерелі.
+            fields["unit_price_cents"] = line.unit_price_cents
+        return fields
+
+    def paste_lines(self, user: User, revision_id: int,
+                    lines: list[dict]) -> tuple[int, list[str]]:
+        """Додає скопійовані рядки в кінець специфікації. Повертає (додано, пропущені назви).
+
+        Рядок пропускається, якщо його позиції номенклатури вже немає, вона
+        не схвалена або рядок взагалі був без позиції (старий, до v11): назву
+        поза номенклатурою вносити не можна. Решта додається однією
+        транзакцією: або всі, або жоден.
+        Помилки: AccessDenied або CatalogError, якщо виріб не можна правити;
+        CatalogError, якщо в даних рядка помилка (кількість, ціна, адреса).
+        """
+        require_revision_editable(self.repos, user, revision_id)
+        allowed = {"part_id", "quantity", "unit", "url", "note", "to_accounting",
+                   "line_type", "price_usd_e4", "unit_price_cents"}
+        prepared, skipped = [], []
+        for source in lines:
+            part_id = source.get("part_id")
+            part = self.repos.parts.get(int(part_id)) if part_id else None
+            if part is None or part.is_pending:
+                skipped.append(str(source.get("name") or "без назви"))
+                continue
+            fields = {k: v for k, v in source.items() if k in allowed}
+            prepared.append(self._validate_line(fields))
+        with self.repos.db.transaction():
+            for fields in prepared:
+                self.repos.spec.add_line(revision_id, **fields)
+        return len(prepared), skipped
 
     def _line(self, line_id: int) -> SpecLine:
         line = self.repos.spec.get_line(line_id)

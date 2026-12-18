@@ -53,6 +53,23 @@ PART_APPROVED = "approved"
 PART_STATUS_LABELS = {PART_PENDING: "очікує схвалення", PART_APPROVED: "схвалено"}
 
 
+def normalize_part_name(name: str) -> str:
+    """Назва позиції без пробілів на краях і з одним пробілом між словами."""
+    return " ".join(name.split())
+
+
+def part_name_key(name: str) -> str:
+    """Ключ унікальності назви позиції (catalog_parts.name_key, v16).
+
+    «Гвинт  М3» і «гвинт м3» дають той самий ключ, тож друга така позиція
+    не пройде ні перевірку в PartsService, ні UNIQUE індекс у базі. Ключ
+    рахує Python, а не LOWER у SQL: LOWER у PostgreSQL залежить від локалі
+    бази, а в SQLite без підміни не знає кирилиці. casefold, а не lower,
+    щоб «ß» і «SS» теж збігались; для кирилиці різниці немає.
+    """
+    return normalize_part_name(name).casefold()
+
+
 @dataclass
 class User:
     id: int
