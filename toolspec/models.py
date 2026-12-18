@@ -44,6 +44,14 @@ LINE_TYPE_LABELS = {
     "material": "Матеріал",
 }
 
+# Стан позиції каталогу комплектації (таблиця catalog_parts, v11).
+# Конструктор пропонує позицію (pending), адміністратор схвалює (approved);
+# у рядок специфікації можна взяти лише схвалену. Відхилена пропозиція
+# просто видаляється, окремого стану для неї немає.
+PART_PENDING = "pending"
+PART_APPROVED = "approved"
+PART_STATUS_LABELS = {PART_PENDING: "очікує схвалення", PART_APPROVED: "схвалено"}
+
 
 @dataclass
 class User:
@@ -140,11 +148,36 @@ class SpecLine:
     url: str
     note: str
     to_accounting: bool = True  # переносити рядок у звіт для бухгалтерії
+    part_id: int | None = None  # позиція каталогу комплектації; None у рядків до v11 без пари
 
     @property
     def total_cents(self) -> int:
         # Кількість може бути дробовою (метри кабелю), тому округлюємо суму.
         return round(self.quantity * self.unit_price_cents)
+
+
+@dataclass
+class CatalogPart:
+    """Позиція каталогу комплектації: звідси береться назва рядка специфікації.
+
+    Тип, одиниця, ціна і посилання тут типові: при виборі позиції вони
+    підставляються в рядок специфікації, а там їх можна змінити (ціна в
+    рядку фіксує ціну на момент збирання).
+    """
+    id: int
+    name: str
+    line_type: str = "purchased"
+    unit: str = "шт"
+    unit_price_cents: int = 0
+    url: str = ""
+    note: str = ""
+    status: str = PART_APPROVED
+    proposed_by: int | None = None   # хто вніс або запропонував
+    proposer_login: str = ""         # лише для показу (JOIN з users)
+
+    @property
+    def is_pending(self) -> bool:
+        return self.status == PART_PENDING
 
 
 @dataclass

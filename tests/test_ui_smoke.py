@@ -27,7 +27,8 @@ def _fill(services, user, photo_file):
     module = services.catalog.create_item(user, "М-1", "Плата керування")
     tool = services.catalog.create_item(user, "ОС-1", "Стенд перевірки")
     m_rev = services.catalog.current_revision(module.id)
-    line = services.spec.add_line(user, m_rev.id, name="Резистор", quantity=10,
+    part_id = services.repos.parts.add("approved", None, name="Резистор")
+    line = services.spec.add_line(user, m_rev.id, part_id=part_id, quantity=10,
                                   unit_price_cents=150, url="https://example.com/r")
     services.media.add_photo(user, m_rev.id, photo_file, "Плата", line)
     return tool, module
@@ -297,11 +298,12 @@ def test_feedback_tab_on_locked_item(qapp, services, admin, designer, viewer, ph
     window.close()
 
 
-def test_spec_line_dialog_accounting_checkbox(qapp):
-    from toolspec.ui.dialogs import SpecLineDialog
+def test_spec_line_dialog_accounting_checkbox(qapp, services, designer, part):
+    from toolspec.ui.spec_line_dialog import SpecLineDialog
 
-    dialog = SpecLineDialog()
-    dialog.name_edit.setText("Датчик")
+    part("Датчик")
+    dialog = SpecLineDialog(Session(services, designer))
+    dialog.name_combo.setEditText("Датчик")
     assert dialog.values()["to_accounting"] is True  # новий рядок: галочка стоїть
     dialog.accounting_check.setChecked(False)
     assert dialog.values()["to_accounting"] is False

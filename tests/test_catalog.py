@@ -27,12 +27,12 @@ def test_duplicate_code_rejected(services, designer):
         make(services, designer, KIND_MODULE, "ОС-001")
 
 
-def test_viewer_cannot_edit(services, designer, viewer):
+def test_viewer_cannot_edit(services, designer, viewer, part):
     with pytest.raises(AccessDenied):
         make(services, viewer, KIND_TOOL, "ОС-002")
     tool = make(services, designer, KIND_TOOL, "ОС-002")
     with pytest.raises(AccessDenied):
-        services.spec.add_line(viewer, first_rev(services, tool).id, name="Гвинт")
+        services.spec.add_line(viewer, first_rev(services, tool).id, part_id=part("Гвинт"))
 
 
 def test_search_is_case_insensitive_for_cyrillic(services, designer):
@@ -41,25 +41,27 @@ def test_search_is_case_insensitive_for_cyrillic(services, designer):
     assert len(services.catalog.list_items(text="шафа")) == 0
 
 
-def test_price_is_sum_of_spec_lines(services, designer):
+def test_price_is_sum_of_spec_lines(services, designer, part):
     tool = make(services, designer, KIND_TOOL, "ОС-1")
     rev = first_rev(services, tool)
     spec = services.spec
     # 4 гвинти по 2,50 = 10,00 грн; 1,5 м кабелю по 3,33 = 4,995 -> 5,00 грн
-    screw = spec.add_line(designer, rev.id, name="Гвинт М3", quantity=4, unit_price_cents=250,
+    screw = spec.add_line(designer, rev.id, part_id=part("Гвинт М3"), quantity=4,
+                          unit_price_cents=250,
                           url="https://example.com/m3")
-    spec.add_line(designer, rev.id, name="Кабель", quantity=1.5, unit="м", unit_price_cents=333)
+    spec.add_line(designer, rev.id, part_id=part("Кабель"), quantity=1.5, unit="м",
+                  unit_price_cents=333)
     assert services.catalog.compute_price(tool.id) == 1500
     # Фіксації немає: дорожчий гвинт одразу змінює ціну.
     spec.update_line(designer, screw, unit_price_cents=500)
     assert services.catalog.compute_price(tool.id) == 2500
 
 
-def test_price_ignores_old_composition(services, designer):
+def test_price_ignores_old_composition(services, designer, part):
     """Давній запис складу в базі не додає ціну вкладеного виробу."""
     module = make(services, designer, KIND_MODULE, "М-1")
     tool = make(services, designer, KIND_TOOL, "ОС-1")
-    services.spec.add_line(designer, first_rev(services, module).id, name="Плата",
+    services.spec.add_line(designer, first_rev(services, module).id, part_id=part("Плата"),
                            unit_price_cents=700)
     services.repos.revisions.add_component(first_rev(services, tool).id,
                                            first_rev(services, module).id, 2)
@@ -74,14 +76,14 @@ def test_notes_belong_to_item(services, designer, viewer):
         services.catalog.update_notes(viewer, item.id, "Чужі примітки")
 
 
-def test_line_validation(services, designer):
+def test_line_validation(services, designer, part):
     rev = first_rev(services, make(services, designer, KIND_MODULE, "М-1"))
     with pytest.raises(CatalogError):
-        services.spec.add_line(designer, rev.id, name="  ")
+        services.spec.add_line(designer, rev.id)  # без позиції каталогу
     with pytest.raises(CatalogError):
-        services.spec.add_line(designer, rev.id, name="Гвинт", url="ftp://x")
+        services.spec.add_line(designer, rev.id, part_id=part("Гвинт"), url="ftp://x")
     with pytest.raises(CatalogError):
-        services.spec.add_line(designer, rev.id, name="Гвинт", quantity=0)
+        services.spec.add_line(designer, rev.id, part_id=part("Гвинт"), quantity=0)
 
 
 def test_delete_item_with_old_composition_links(services, designer):
@@ -97,11 +99,11 @@ def test_delete_item_with_old_composition_links(services, designer):
     assert services.catalog.list_items() == []
 
 
-def test_accounting_flag_on_spec_line(services, designer):
+def test_accounting_flag_on_spec_line(services, designer, part):
     rev = first_rev(services, make(services, designer, KIND_MODULE, "М-1"))
     spec = services.spec
-    bought = spec.add_line(designer, rev.id, name="Датчик", unit_price_cents=900)
-    own = spec.add_line(designer, rev.id, name="Кронштейн", to_accounting=False)
+    bought = spec.add_line(designer, rev.id, part_id=part("Датчик"), unit_price_cents=900)
+    own = spec.add_line(designer, rev.id, part_id=part("Кронштейн"), to_accounting=False)
     flags = {line.name: line.to_accounting for line in spec.list_lines(rev.id)}
     assert flags == {"Датчик": True, "Кронштейн": False}  # за замовчуванням так
     spec.update_line(designer, bought, to_accounting=False)

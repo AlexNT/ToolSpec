@@ -51,6 +51,11 @@ def require_edit(user: User) -> None:
         raise AccessDenied("Роль «Перегляд» не може змінювати дані")
 
 
+def can_moderate_parts(user: User) -> bool:
+    """Схвалювати, правити й видаляти позиції каталогу комплектації."""
+    return user.role == ROLE_ADMIN
+
+
 def require_admin(user: User) -> None:
     if not can_manage_users(user):
         raise AccessDenied("Керувати користувачами може лише адміністратор")

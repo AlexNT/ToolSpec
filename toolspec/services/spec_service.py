@@ -10,12 +10,19 @@
 програма веде готові оснастки і прилади, а не облік збирання. Таблиця
 revision_components з давніми записами лишилась у базі, інтерфейс її не
 показує.
+
+Назва рядка з 18.12.2026 береться лише з каталогу комплектації
+(parts_service.py): add_line вимагає part_id схваленої позиції і сам
+копіює її назву, а переданий name ігнорує. Позначення (designation) більше
+не вводиться; у старих рядках воно лишилось і показується, якщо не порожнє.
+Тип, одиницю, ціну і посилання інтерфейс підставляє з позиції, але в
+рядку їх можна змінити.
 """
 
 from __future__ import annotations
 
 from ..db import Repositories
-from ..models import LINE_TYPE_LABELS, SpecLine, User
+from ..models import LINE_TYPE_LABELS, CatalogPart, SpecLine, User
 from .guards import CatalogError, require_revision_editable
 
 
@@ -28,12 +35,22 @@ class SpecService:
     def list_lines(self, revision_id: int) -> list[SpecLine]:
         return self.repos.spec.list_lines(revision_id)
 
-    @staticmethod
-    def _validate_line(fields: dict) -> dict:
-        if "name" in fields:
-            fields["name"] = fields["name"].strip()
-            if not fields["name"]:
-                raise CatalogError("Назва рядка специфікації обов'язкова")
+    def _approved_part(self, part_id) -> CatalogPart:
+        part = self.repos.parts.get(int(part_id)) if part_id else None
+        if part is None:
+            raise CatalogError("Виберіть назву з каталогу комплектації")
+        if part.is_pending:
+            raise CatalogError(f"Позиція «{part.name}» ще чекає схвалення адміністратором")
+        return part
+
+    def _validate_line(self, fields: dict) -> dict:
+        """Перевіряє поля рядка. Назва приходить лише разом з part_id, з позиції;
+        name, переданий напряму, відкидається, як і designation."""
+        fields = dict(fields)
+        fields.pop("name", None)
+        fields.pop("designation", None)
+        if "part_id" in fields:
+            fields["name"] = self._approved_part(fields["part_id"]).name
         if "quantity" in fields and float(fields["quantity"]) <= 0:
             raise CatalogError("Кількість має бути більше нуля")
         if "unit_price_cents" in fields and int(fields["unit_price_cents"]) < 0:
@@ -52,8 +69,8 @@ class SpecService:
 
     def add_line(self, user: User, revision_id: int, **fields) -> int:
         require_revision_editable(self.repos, user, revision_id)
-        if "name" not in fields:
-            raise CatalogError("Назва рядка специфікації обов'язкова")
+        if not fields.get("part_id"):
+            raise CatalogError("Виберіть назву з каталогу комплектації")
         return self.repos.spec.add_line(revision_id, **self._validate_line(fields))
 
     def update_line(self, user: User, line_id: int, **fields) -> None:

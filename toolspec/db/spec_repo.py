@@ -7,7 +7,7 @@ from .database import Database
 
 _SPEC_COLUMNS = (
     "position", "designation", "name", "line_type", "quantity", "unit",
-    "unit_price_cents", "url", "note", "to_accounting",
+    "unit_price_cents", "url", "note", "to_accounting", "part_id",
 )
 
 
@@ -16,7 +16,6 @@ def _to_line(row: dict) -> SpecLine:
     # У базі прапорець цілим 0/1 (однаково для SQLite і PostgreSQL).
     line.to_accounting = bool(line.to_accounting)
     return line
-
 
 
 class SpecRepo:

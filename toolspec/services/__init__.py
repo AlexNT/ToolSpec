@@ -14,6 +14,7 @@ from .folder_service import FolderService
 from .legacy_files import migrate_legacy_files
 from .file_store import FileStore
 from .media_service import MediaService
+from .parts_service import PartsService
 from .spec_service import SpecService
 
 
@@ -26,6 +27,7 @@ class AppServices:
     folders: FolderService
     media: MediaService
     feedback: FeedbackService
+    parts: PartsService
 
     def close(self) -> None:
         self.repos.db.close()
@@ -51,4 +53,5 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
         folders=FolderService(repos),
         media=MediaService(repos, temp_dir, FileStore(files_root)),
         feedback=FeedbackService(repos),
+        parts=PartsService(repos),
     )

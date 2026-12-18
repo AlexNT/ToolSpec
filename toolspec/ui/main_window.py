@@ -18,12 +18,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import ROLE_LABELS
-from ..services.permissions import can_manage_users
+from ..services.permissions import can_manage_users, can_moderate_parts
 from .common import Session, confirm, guarded
 from .dialogs import ItemDialog
 from .folders_panel import FolderPickDialog, FoldersPanel
 from .icons import make_icon
 from .items_panel import ItemsPanel
+from .parts_dialog import PartsDialog
 from .resources import department_name
 from .item_card import ItemCard
 from .theme import DARK, LIGHT, apply_theme, normalize
@@ -106,6 +107,10 @@ class MainWindow(QMainWindow):
                                can_manage_users(self.session.user))
         self.users_action = add("Користувачі", self._users, "users",
                                 can_manage_users(self.session.user))
+        # Каталог комплектації: адміністратор модерує, конструктор пропонує.
+        # Перегляду він не потрібен, специфікацію той не править.
+        self.parts_action = add("Комплектація", self._parts, "parts", edit)
+        self._update_parts_text()
         bar.addSeparator()
         self.dark_action = add("Темна тема", self._toggle_theme, "theme")
         self.dark_action.setCheckable(True)
@@ -242,3 +247,17 @@ class MainWindow(QMainWindow):
 
     def _users(self) -> None:
         UsersDialog(self.session, self).exec()
+
+    # ---- каталог комплектації ----
+
+    def _update_parts_text(self) -> None:
+        """Адміністратору в підписі кнопки число пропозицій, що чекають схвалення."""
+        pending = (self.session.services.parts.pending_count()
+                   if can_moderate_parts(self.session.user) else 0)
+        self.parts_action.setText(f"Комплектація ({pending})" if pending else "Комплектація")
+
+    def _parts(self) -> None:
+        PartsDialog(self.session, self).exec()
+        self._update_parts_text()
+        # Нова назва позиції могла перейти в рядки специфікації відкритого виробу.
+        self._show_in_card(self.items.current_item_id())

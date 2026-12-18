@@ -1,0 +1,91 @@
+"""Доступ до каталогу комплектації (таблиця catalog_parts, з v11).
+
+Правила (хто пропонує, хто схвалює, унікальність назви) перевіряє
+services/parts_service.py, тут лише SQL.
+"""
+
+from __future__ import annotations
+
+from ..models import PART_APPROVED, CatalogPart
+from .database import Database
+from .timeutil import now_iso
+
+# Поля, які людина вводить у формі позиції. status і авторів пишуть окремі методи.
+_PART_COLUMNS = ("name", "line_type", "unit", "unit_price_cents", "url", "note")
+
+_SELECT = (
+    "SELECT p.*, COALESCE(u.login, '') AS proposer_login FROM catalog_parts p"
+    " LEFT JOIN users u ON u.id = p.proposed_by"
+)
+
+
+def _to_part(row: dict) -> CatalogPart:
+    return CatalogPart(
+        id=row["id"], name=row["name"], line_type=row["line_type"], unit=row["unit"],
+        unit_price_cents=row["unit_price_cents"], url=row["url"], note=row["note"],
+        status=row["status"], proposed_by=row["proposed_by"],
+        proposer_login=row["proposer_login"],
+    )
+
+
+class PartsRepo:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, status: str, user_id: int | None, **fields) -> int:
+        """Нова позиція. Схвалена одразу отримує approved_by/approved_at від того ж user_id."""
+        values = {k: fields[k] for k in _PART_COLUMNS if k in fields}
+        now = now_iso()
+        approved = status == PART_APPROVED
+        cols = [*values.keys(), "status", "proposed_by", "created_at", "approved_by", "approved_at"]
+        params = (*values.values(), status, user_id, now,
+                  user_id if approved else None, now if approved else "")
+        marks = ", ".join("?" for _ in cols)
+        return self.db.insert(
+            f"INSERT INTO catalog_parts ({', '.join(cols)}) VALUES ({marks}) RETURNING id", params
+        )
+
+    def get(self, part_id: int) -> CatalogPart | None:
+        row = self.db.query_one(f"{_SELECT} WHERE p.id = ?", (part_id,))
+        return _to_part(row) if row else None
+
+    def list(self, status: str | None = None) -> list[CatalogPart]:
+        """Усі позиції або лише з указаним станом, за назвою.
+
+        Сортування за назвою робить Python: LOWER у SQLite не знає кирилиці,
+        і «Гвинт» з «болт» стали б не в тому порядку.
+        """
+        if status is None:
+            rows = self.db.query_all(_SELECT)
+        else:
+            rows = self.db.query_all(f"{_SELECT} WHERE p.status = ?", (status,))
+        return sorted((_to_part(r) for r in rows), key=lambda p: p.name.lower())
+
+    def update(self, part_id: int, **fields) -> None:
+        values = {k: fields[k] for k in _PART_COLUMNS if k in fields}
+        if not values:
+            return
+        assignments = ", ".join(f"{k} = ?" for k in values)
+        self.db.execute(
+            f"UPDATE catalog_parts SET {assignments} WHERE id = ?", (*values.values(), part_id)
+        )
+
+    def approve(self, part_id: int, user_id: int) -> None:
+        self.db.execute(
+            "UPDATE catalog_parts SET status = ?, approved_by = ?, approved_at = ? WHERE id = ?",
+            (PART_APPROVED, user_id, now_iso(), part_id),
+        )
+
+    def delete(self, part_id: int) -> None:
+        self.db.execute("DELETE FROM catalog_parts WHERE id = ?", (part_id,))
+
+    def usage_count(self, part_id: int) -> int:
+        """Скільки рядків специфікації посилаються на позицію."""
+        row = self.db.query_one(
+            "SELECT COUNT(*) AS n FROM spec_lines WHERE part_id = ?", (part_id,)
+        )
+        return int(row["n"])
+
+    def rename_in_spec(self, part_id: int, name: str) -> None:
+        """Назва рядка специфікації копія назви позиції: тримаємо їх однаковими."""
+        self.db.execute("UPDATE spec_lines SET name = ? WHERE part_id = ?", (name, part_id))

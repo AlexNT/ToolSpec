@@ -90,3 +90,22 @@ def photo_file(tmp_path) -> Path:
     path = tmp_path / "part.png"
     path.write_bytes(data)
     return path
+
+
+@pytest.fixture
+def part(services):
+    """Фабрика схваленої позиції каталогу комплектації: part("Гвинт") -> id.
+
+    Пише напряму в репозиторій, без перевірки прав: тестам специфікації
+    потрібна лише готова назва з каталогу (з 18.12.2026 інакше рядок не додати).
+    Повторний виклик з тією ж назвою повертає ту саму позицію.
+    """
+    from toolspec.models import PART_APPROVED
+
+    def make(name: str, **fields) -> int:
+        for existing in services.repos.parts.list():
+            if existing.name == name:
+                return existing.id
+        return services.repos.parts.add(PART_APPROVED, None, name=name, **fields)
+
+    return make

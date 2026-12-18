@@ -147,6 +147,19 @@ def _moon(p: QPainter) -> None:
     p.drawPath(full.subtracted(cut))
 
 
+def _nut(p: QPainter) -> None:
+    """Комплектація: гайка (шестикутник з отвором), впізнавана покупна деталь.
+
+    Вершини шестикутника на колі радіусом 9 навколо центру (12, 12), через
+    кожні 60 градусів, починаючи з верхньої: 9*cos(30°) = 7.8.
+    """
+    p.drawPolygon([
+        QPointF(12, 3), QPointF(19.8, 7.5), QPointF(19.8, 16.5),
+        QPointF(12, 21), QPointF(4.2, 16.5), QPointF(4.2, 7.5),
+    ])
+    p.drawEllipse(QPointF(12, 12), 3.5, 3.5)
+
+
 # Назва іконки -> функція малювання. Назви використовує main_window.py.
 _PAINTERS: dict[str, Painter] = {
     "new": _doc_plus,
@@ -156,6 +169,7 @@ _PAINTERS: dict[str, Painter] = {
     "lock": _lock_closed,
     "unlock": _lock_open,
     "users": _users,
+    "parts": _nut,
     "theme": _moon,
 }
 

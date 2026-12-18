@@ -24,9 +24,9 @@ def video_file(tmp_path):
     return path
 
 
-def test_photo_stored_in_database(services, designer, rev, photo_file, tmp_path):
+def test_photo_stored_in_database(services, designer, rev, photo_file, tmp_path, part):
     media = services.media
-    line_id = services.spec.add_line(designer, rev.id, name="Плата")
+    line_id = services.spec.add_line(designer, rev.id, part_id=part("Плата"))
     media.add_photo(designer, rev.id, photo_file, "Загальний вигляд")
     media.add_photo(designer, rev.id, photo_file, "Плата", spec_line_id=line_id)
     photos = media.list_photos(rev.id)

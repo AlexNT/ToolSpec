@@ -30,6 +30,12 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   за одиницю на момент збирання і посиланням на постачальника.
   to_accounting (v9): 1, якщо рядок переноситься у звіт по специфікації
   для бази бухгалтерії; 0, якщо ні (наприклад, власна деталь без закупівлі).
+  part_id (v11): позиція каталогу комплектації, з якої взято назву рядка.
+  designation з v11 не вводиться, колонка лишилась зі старими значеннями.
+- catalog_parts (v11): каталог комплектації, єдине джерело назв для рядків
+  специфікації. status: pending (запропонував конструктор, чекає
+  адміністратора) або approved. Назву рядка специфікації сервіс копіює з
+  позиції, а при перейменуванні позиції оновлює і рядки з цим part_id.
 - files: опис вкладених файлів (фото, відео). З v6 сам файл лежить у
   спільній папці (services/file_store.py), а rel_path тримає шлях відносно
   її кореня; content тоді порожній (нульової довжини, бо колонка NOT NULL
@@ -63,7 +69,7 @@ import re
 
 from .database import POSTGRES, Database, DatabaseError
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -129,6 +135,27 @@ _MIGRATIONS = {
     # Порожній рядок означає «після оновлення ще не входив»: коли саме люди
     # входили раніше, ніде не записано, тож вигадувати дату не будемо.
     10: ["ALTER TABLE users ADD COLUMN last_login_at VARCHAR(32) NOT NULL DEFAULT ''"],
+    # v11: каталог комплектації. Таблиця catalog_parts створюється з _TABLES.
+    # Щоб список не був порожнім у перший день, у нього переносяться всі
+    # різні назви з наявних рядків специфікації (одразу схваленими, бо їх уже
+    # вносили люди з правом правки), і рядки прив'язуються до своїх позицій.
+    # Тип і одиницю беремо MIN, ціну і посилання MAX: якщо та сама назва
+    # траплялась з різними значеннями, це лише типові значення позиції,
+    # самі рядки специфікації не змінюються. created_at порожній: коли назву
+    # внесли вперше, ніде не записано (так само, як last_login_at у v10).
+    11: [
+        "ALTER TABLE spec_lines ADD COLUMN part_id INTEGER REFERENCES catalog_parts(id)",
+        """
+        INSERT INTO catalog_parts (name, line_type, unit, unit_price_cents, url, status)
+        SELECT name, MIN(line_type), MIN(unit), MAX(unit_price_cents), MAX(url), 'approved'
+        FROM spec_lines WHERE name <> '' GROUP BY name
+        """,
+        """
+        UPDATE spec_lines SET part_id = (
+            SELECT p.id FROM catalog_parts p WHERE p.name = spec_lines.name
+        ) WHERE part_id IS NULL
+        """,
+    ],
 }
 
 _TABLES = [
@@ -202,6 +229,24 @@ _TABLES = [
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS catalog_parts (
+        id {pk},
+        name VARCHAR(300) NOT NULL,
+        line_type VARCHAR(16) NOT NULL DEFAULT 'purchased'
+            CHECK (line_type IN ('part', 'purchased', 'material')),
+        unit VARCHAR(16) NOT NULL DEFAULT 'шт',
+        unit_price_cents INTEGER NOT NULL DEFAULT 0,
+        url VARCHAR(1000) NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        status VARCHAR(16) NOT NULL DEFAULT 'approved'
+            CHECK (status IN ('pending', 'approved')),
+        proposed_by INTEGER REFERENCES users(id),
+        created_at VARCHAR(32) NOT NULL DEFAULT '',
+        approved_by INTEGER REFERENCES users(id),
+        approved_at VARCHAR(32) NOT NULL DEFAULT ''
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS spec_lines (
         id {pk},
         revision_id INTEGER NOT NULL REFERENCES item_revisions(id) ON DELETE CASCADE,
@@ -215,7 +260,8 @@ _TABLES = [
         unit_price_cents INTEGER NOT NULL DEFAULT 0,
         url VARCHAR(1000) NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '',
-        to_accounting INTEGER NOT NULL DEFAULT 1
+        to_accounting INTEGER NOT NULL DEFAULT 1,
+        part_id INTEGER REFERENCES catalog_parts(id)
     )
     """,
     """
@@ -286,6 +332,7 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_items_folder ON items(folder_id)",
     "CREATE INDEX IF NOT EXISTS ix_folders_parent ON folders(parent_id)",
     "CREATE INDEX IF NOT EXISTS ix_comments_item ON item_comments(item_id)",
+    "CREATE INDEX IF NOT EXISTS ix_spec_part ON spec_lines(part_id)",
     # Одна пошта не може належати двом користувачам. Частковий індекс
     # (WHERE) однаково працює в SQLite і PostgreSQL і пропускає порожні.
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users(email) WHERE email <> ''",

@@ -13,22 +13,22 @@ def first_rev(services, item):
     return services.catalog.current_revision(item.id)
 
 
-def test_designer_edits_only_own_items(services, admin, designer):
+def test_designer_edits_only_own_items(services, admin, designer, part):
     other = services.auth.add_user(admin, "petro", "Петро", "secret3", ROLE_DESIGNER)
     mine = services.catalog.create_item(designer, "ОС-1", "Моя")
     rev = first_rev(services, mine)
-    services.spec.add_line(designer, rev.id, name="Гвинт")
+    services.spec.add_line(designer, rev.id, part_id=part("Гвинт"))
     with pytest.raises(AccessDenied):
-        services.spec.add_line(other, rev.id, name="Шайба")
+        services.spec.add_line(other, rev.id, part_id=part("Шайба"))
     with pytest.raises(AccessDenied):
         services.catalog.update_item(other, mine.id, "ОС-1", "Чужа", "")
     # Адміністратор править будь-який виріб.
-    services.spec.add_line(admin, rev.id, name="Шайба")
+    services.spec.add_line(admin, rev.id, part_id=part("Шайба"))
     assert services.catalog.can_edit_item(designer, mine.id)
     assert not services.catalog.can_edit_item(other, mine.id)
 
 
-def test_admin_lock_blocks_author(services, admin, designer, photo_file):
+def test_admin_lock_blocks_author(services, admin, designer, photo_file, part):
     item = services.catalog.create_item(designer, "М-1", "Модуль")
     rev = first_rev(services, item)
     with pytest.raises(AccessDenied):
@@ -36,16 +36,16 @@ def test_admin_lock_blocks_author(services, admin, designer, photo_file):
     services.catalog.set_edit_locked(admin, item.id, True)
     assert services.catalog.get_item(item.id).edit_locked
     for action in (
-        lambda: services.spec.add_line(designer, rev.id, name="Гвинт"),
+        lambda: services.spec.add_line(designer, rev.id, part_id=part("Гвинт")),
         lambda: services.media.add_photo(designer, rev.id, photo_file),
         lambda: services.catalog.update_notes(designer, item.id, "Примітка"),
         lambda: services.catalog.delete_item(designer, item.id),
     ):
         with pytest.raises(AccessDenied, match="закрито"):
             action()
-    services.spec.add_line(admin, rev.id, name="Гвинт")  # адміну можна
+    services.spec.add_line(admin, rev.id, part_id=part("Гвинт"))  # адміну можна
     services.catalog.set_edit_locked(admin, item.id, False)
-    services.spec.add_line(designer, rev.id, name="Шайба")
+    services.spec.add_line(designer, rev.id, part_id=part("Шайба"))
 
 
 def test_migration_from_v1_keeps_data(tmp_path):

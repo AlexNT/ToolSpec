@@ -1,4 +1,9 @@
-"""Вкладки картки виробу: специфікація і посилання на комплектуючі."""
+"""Вкладки картки виробу: специфікація і посилання на комплектуючі.
+
+Колонка «Позначення» з 18.12.2026 показується лише тоді, коли хоч один
+рядок виробу має позначення зі старих часів: нові рядки його не мають
+(назва береться з каталогу комплектації, див. spec_line_dialog.py).
+"""
 
 from __future__ import annotations
 
@@ -11,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from ..models import LINE_TYPE_LABELS, SpecLine, format_money
 from .common import Session, confirm, guarded
-from .dialogs import SpecLineDialog
+from .spec_line_dialog import SpecLineDialog
 
 _HEADERS = ["№", "Позначення", "Назва", "Тип", "К-сть", "Од.", "Ціна", "Сума", "Бухг.",
             "Посилання", "Примітка"]
@@ -85,6 +90,8 @@ class SpecTab(QWidget):
             ]
             for col, text in enumerate(values):
                 self.table.setItem(row, col, _cell(text, line.id if col == 0 else None))
+        # Колонка 1 «Позначення»: лише для старих рядків, де воно заповнене.
+        self.table.setColumnHidden(1, not any(line.designation for line in lines))
         self.table.resizeColumnsToContents()
         total = sum(line.total_cents for line in lines)
         self.total_label.setText(f"Разом за специфікацією: {format_money(total)} грн")
@@ -97,7 +104,7 @@ class SpecTab(QWidget):
         return self.session.services.repos.spec.get_line(line_id)
 
     def _add(self) -> None:
-        dialog = SpecLineDialog(parent=self)
+        dialog = SpecLineDialog(self.session, parent=self)
         if dialog.exec():
             ok, _ = guarded(self, lambda: self.session.services.spec.add_line(
                 self.session.user, self.revision_id, **dialog.values()))
@@ -109,7 +116,7 @@ class SpecTab(QWidget):
         line = self._current_line()
         if line is None or not self.editable:
             return
-        dialog = SpecLineDialog(line, parent=self)
+        dialog = SpecLineDialog(self.session, line, parent=self)
         if dialog.exec():
             ok, _ = guarded(self, lambda: self.session.services.spec.update_line(
                 self.session.user, line.id, **dialog.values()))
@@ -134,11 +141,11 @@ class LinksTab(QWidget):
     def __init__(self, session: Session, parent=None):
         super().__init__(parent)
         self.session = session
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Позначення", "Назва", "Посилання"])
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Назва", "Посилання"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Подвійний клік відкриває посилання в браузері"))
         layout.addWidget(self.table)
@@ -149,12 +156,11 @@ class LinksTab(QWidget):
         lines = [line for line in lines if line.url]
         self.table.setRowCount(len(lines))
         for row, line in enumerate(lines):
-            self.table.setItem(row, 0, _cell(line.designation))
-            self.table.setItem(row, 1, _cell(line.name))
-            self.table.setItem(row, 2, _cell(line.url))
+            self.table.setItem(row, 0, _cell(line.name))
+            self.table.setItem(row, 1, _cell(line.url))
         self.table.resizeColumnsToContents()
 
     def _open(self, row: int, _col: int) -> None:
-        url = self.table.item(row, 2).text()
+        url = self.table.item(row, 1).text()
         # Сервіс пропускає лише http(s), тож file:// чи запуск програм тут неможливі.
         QDesktopServices.openUrl(QUrl(url))

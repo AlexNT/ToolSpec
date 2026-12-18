@@ -70,8 +70,9 @@ def test_pg_numbers_and_cyrillic_search(tmp_path):
             admin = svc.auth.create_first_admin("admin", "Адмін", "admin123")
             item = svc.catalog.create_item(admin, "ОС-1", "Оснастка")
             rev = svc.catalog.current_revision(item.id)
-            svc.spec.add_line(admin, rev.id, name="Гвинт", quantity=1.1,
-                                     unit_price_cents=150)
+            part = svc.parts.propose(admin, name="Гвинт")
+            svc.spec.add_line(admin, rev.id, part_id=part.id, quantity=1.1,
+                              unit_price_cents=150)
             line = svc.spec.list_lines(rev.id)[0]
             assert line.quantity == 1.1  # DOUBLE PRECISION, а не 4-байтний REAL
             assert svc.catalog.compute_price(item.id) == 165
