@@ -8,6 +8,10 @@
 Колонка «Позначення» з 18.12.2026 показується лише тоді, коли хоч один
 рядок виробу має позначення зі старих часів: нові рядки його не мають
 (назва береться з номенклатури, див. spec_line_dialog.py).
+
+Колонки «Тип» (деталь, покупний виріб, матеріал) з 18.12.2026 немає
+(прохання Oleksii). Колонка spec_lines.line_type у базі лишилась зі
+значенням за замовчуванням, інтерфейс її не показує і не змінює.
 """
 
 from __future__ import annotations
@@ -19,11 +23,11 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..models import LINE_TYPE_LABELS, SpecLine, format_money
+from ..models import SpecLine, format_money
 from .common import Session, confirm, guarded
 from .spec_line_dialog import SpecLineDialog
 
-_HEADERS = ["№", "Позначення", "Назва", "Тип", "К-сть", "Од.", "Ціна", "Сума", "Бухг.",
+_HEADERS = ["№", "Позначення", "Назва", "К-сть", "Од.", "Ціна", "Сума", "Бухг.",
             "Посилання", "Примітка"]
 _URL_COL = _HEADERS.index("Посилання")
 
@@ -89,7 +93,6 @@ class SpecTab(QWidget):
         for row, line in enumerate(lines):
             values = [
                 str(line.position), line.designation, line.name,
-                LINE_TYPE_LABELS.get(line.line_type, line.line_type),
                 _qty(line.quantity), line.unit, format_money(line.unit_price_cents),
                 format_money(line.total_cents), "так" if line.to_accounting else "-",
                 line.url, line.note,

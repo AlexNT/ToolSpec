@@ -6,11 +6,15 @@
 немає, кнопка поруч відкриває форму нової: від адміністратора вона
 одразу потрапляє в список, від конструктора йде на схвалення.
 
-Вибір позиції підставляє її тип і одиницю, а ціну й посилання лише
+Вибір позиції підставляє її одиницю, а ціну й посилання лише
 непорожні (у нових позиціях їх немає, форма позиції має тільки назву і
 фото); усе це задається саме для цього рядка. Старий рядок, назви якого в каталозі немає,
 показує свою назву окремим пунктом «(немає в каталозі)»: залишити її можна,
 а змінити лише на позицію з каталогу.
+
+Поля «Тип» з 18.12.2026 немає (прохання Oleksii). values() не передає
+line_type, тож у старих рядках тип лишається як був, а нові отримують
+значення за замовчуванням з бази.
 """
 
 from __future__ import annotations
@@ -21,10 +25,10 @@ from PySide6.QtWidgets import (
     QPushButton, QWidget,
 )
 
-from ..models import LINE_TYPE_LABELS, CatalogPart, SpecLine, format_money, parse_money
+from ..models import CatalogPart, SpecLine, format_money, parse_money
 from ..services.permissions import can_moderate_parts
 from .common import Session
-from .dialogs import _FormDialog, _combo
+from .dialogs import _FormDialog
 from .parts_dialog import propose_part
 
 # Позначка пункту зі старою назвою, якої немає в каталозі.
@@ -57,7 +61,6 @@ class SpecLineDialog(_FormDialog):
         name_layout.addWidget(self.name_combo, 1)
         name_layout.addWidget(self.propose_btn)
 
-        self.type_combo = _combo(LINE_TYPE_LABELS, line.line_type if line else None)
         self.quantity_spin = QDoubleSpinBox()
         self.quantity_spin.setDecimals(3)
         self.quantity_spin.setRange(0.001, 1_000_000)
@@ -74,7 +77,6 @@ class SpecLineDialog(_FormDialog):
         self.accounting_check = QCheckBox("Переносити у звіт для бухгалтерії")
         self.accounting_check.setChecked(line.to_accounting if line else True)
         self.form.addRow("Назва", name_row)
-        self.form.addRow("Тип", self.type_combo)
         self.form.addRow("Кількість", self.quantity_spin)
         self.form.addRow("Одиниця", self.unit_edit)
         self.form.addRow("Ціна за од., грн", self.price_edit)
@@ -119,7 +121,6 @@ class SpecLineDialog(_FormDialog):
         part = self.parts.get(self.name_combo.currentData())
         if part is None:
             return
-        self.type_combo.setCurrentIndex(max(0, self.type_combo.findData(part.line_type)))
         self.unit_edit.setText(part.unit)
         # Ціну й посилання з 18.12.2026 у формі позиції не вводять, вони є лише
         # в позиціях, перенесених міграцією v11. Порожні значення не затирають
@@ -163,7 +164,6 @@ class SpecLineDialog(_FormDialog):
         except ValueError:
             raise ValueError("Ціна має бути числом, наприклад 12,50") from None
         values = {
-            "line_type": self.type_combo.currentData(),
             "quantity": self.quantity_spin.value(),
             "unit": self.unit_edit.text().strip() or "шт",
             "unit_price_cents": price,

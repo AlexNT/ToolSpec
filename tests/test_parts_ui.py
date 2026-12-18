@@ -34,6 +34,33 @@ def test_spec_line_dialog_has_no_designation(qapp, services, designer):
     assert "Позначення" not in labels and labels[0] == "Назва"
 
 
+def test_spec_line_without_type(qapp, services, designer, part):
+    """Тип рядка прибрано (18.12.2026): немає ні поля, ні колонки, а правка
+    старого рядка не скидає записаний у базі тип."""
+    from toolspec.ui.spec_tab import _HEADERS, SpecTab
+    dialog = SpecLineDialog(Session(services, designer))
+    labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
+              for i in range(dialog.form.rowCount())]
+    assert "Тип" not in labels and not hasattr(dialog, "type_combo")
+    assert "Тип" not in _HEADERS
+
+    item = services.catalog.create_item(designer, "ОС-1", "Стенд")
+    rev = services.catalog.current_revision(item.id)
+    line_id = services.spec.add_line(designer, rev.id, part_id=part("Гвинт"),
+                                     line_type="material")
+    line = services.repos.spec.get_line(line_id)
+    edit = SpecLineDialog(Session(services, designer), line)
+    values = edit.values()
+    assert "line_type" not in values
+    services.spec.update_line(designer, line_id, **values)
+    assert services.repos.spec.get_line(line_id).line_type == "material"
+
+    tab = SpecTab(Session(services, designer))
+    tab.show_revision(rev.id, True)
+    headers = [tab.table.horizontalHeaderItem(c).text() for c in range(tab.table.columnCount())]
+    assert "Тип" not in headers
+
+
 def test_spec_line_dialog_lists_only_approved(qapp, services, admin, designer, no_boxes):
     services.parts.propose(admin, name="Гвинт М3х25", unit="шт", unit_price_cents=120,
                            url="https://example.com/m3")
