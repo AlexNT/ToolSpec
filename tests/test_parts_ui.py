@@ -164,3 +164,80 @@ def test_parts_dialog_shows_photo_column_and_preview(qapp, services, admin):
     assert not dialog.preview.pixmap().isNull()
     dialog.table.selectRow(1)
     assert dialog.preview.text() == "Фото немає"
+
+
+def _png() -> bytes:
+    """Справжня маленька картинка: PNG з фікстури photo_file Qt не розбирає."""
+    from PySide6.QtGui import QImage
+    from toolspec.ui.photos_tab import image_to_png
+    image = QImage(8, 6, QImage.Format.Format_RGB32)
+    image.fill(0x3366AA)
+    return image_to_png(image)
+
+
+def test_part_photo_box_rejects_wrong_format(qapp, no_boxes):
+    """Невідомий формат відхиляється одразу, і форма вважає фото незмінним."""
+    from toolspec.services.media_limits import MediaError
+    dialog = PartEditDialog()
+    with pytest.raises(MediaError):
+        dialog.photo_box.set_photo(b"abc", ".txt")
+    assert dialog.photo_box.change is None and dialog.photo_change() is None
+
+
+def test_propose_part_with_photo_from_dialog(qapp, services, admin, monkeypatch, no_boxes):
+    """Фото, вибране в формі нової позиції, записується після її створення."""
+    png = _png()
+
+    def fake_exec(dialog):
+        dialog.name_edit.setText("Датчик струму")
+        dialog.photo_box.set_photo(png, ".PNG")
+        return True
+
+    monkeypatch.setattr(PartEditDialog, "exec", fake_exec)
+    dialog = SpecLineDialog(Session(services, admin))
+    dialog.propose_btn.click()
+    part = services.parts.list_all()[0]
+    assert part.photo_file_id is not None
+    assert services.parts.photo_bytes(part) == png
+
+    parts = PartsDialog(Session(services, admin))
+    assert parts.table.item(0, 1).text() == "так"
+    parts.table.selectRow(0)
+    assert not parts.preview.pixmap().isNull()
+
+
+def test_admin_removes_part_photo(qapp, services, admin, monkeypatch, no_boxes):
+    """«Прибрати фото» в формі правки знімає фото і прибирає запис файлу без посилань."""
+    part = services.parts.propose(admin, name="Гвинт")
+    services.parts.set_photo(admin, part.id, _png(), ".png")
+    monkeypatch.setattr(PartEditDialog, "exec", lambda d: d.photo_box.clear() or True)
+    dialog = PartsDialog(Session(services, admin))
+    dialog.table.selectRow(0)
+    dialog._edit()
+    assert services.parts.get(part.id).photo_file_id is None
+    assert services.repos.files.count() == 0
+
+
+def test_spec_link_column_opens_browser(qapp, services, designer, part, monkeypatch):
+    """Подвійний клік по посиланню відкриває браузер, по іншій клітинці правку."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    from toolspec.ui.spec_tab import _URL_COL, SpecTab
+    item = services.catalog.create_item(designer, "ОС-1", "Стенд")
+    rev = services.catalog.current_revision(item.id)
+    services.spec.add_line(designer, rev.id, part_id=part("Гвинт"),
+                           url="https://example.com/m3")
+    services.spec.add_line(designer, rev.id, part_id=part("Гайка"))
+    opened, edited = [], []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url))
+    tab = SpecTab(Session(services, designer))
+    monkeypatch.setattr(tab, "_edit", lambda *a: edited.append(True))
+    tab.show_revision(rev.id, True)
+    assert tab.table.horizontalHeaderItem(_URL_COL).text() == "Посилання"
+    assert tab.table.item(0, _URL_COL).font().underline()
+
+    tab._on_double_click(0, _URL_COL)
+    assert opened == [QUrl("https://example.com/m3")] and not edited
+    tab._on_double_click(0, 2)  # назва: правка рядка
+    tab._on_double_click(1, _URL_COL)  # порожнє посилання: теж правка
+    assert len(opened) == 1 and len(edited) == 2

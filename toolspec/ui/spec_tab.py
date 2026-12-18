@@ -101,6 +101,11 @@ class SpecTab(QWidget):
                 # і в темній темі теж.
                 url_cell = self.table.item(row, _URL_COL)
                 url_cell.setForeground(QApplication.palette().link())
+                # Підкреслення, як у браузері: колір сам по собі в таблиці легко
+                # сплутати з виділенням.
+                font = url_cell.font()
+                font.setUnderline(True)
+                url_cell.setFont(font)
                 url_cell.setToolTip("Подвійний клік відкриває посилання в браузері")
         # Колонка 1 «Позначення»: лише для старих рядків, де воно заповнене.
         self.table.setColumnHidden(1, not any(line.designation for line in lines))
