@@ -1,4 +1,4 @@
-"""Каталог комплектації з передмодерацією і назви рядків специфікації з нього."""
+"""Номенклатура з передмодерацією і назви рядків специфікації з неї."""
 
 import pytest
 
@@ -70,9 +70,9 @@ def test_spec_line_takes_name_from_approved_part(services, admin, designer):
     pending = services.parts.propose(designer, name="Гайка М3")
     with pytest.raises(CatalogError, match="чекає схвалення"):
         services.spec.add_line(designer, rev.id, part_id=pending.id)
-    with pytest.raises(CatalogError, match="каталогу"):
+    with pytest.raises(CatalogError, match="з номенклатури"):
         services.spec.add_line(designer, rev.id)
-    with pytest.raises(CatalogError, match="каталогу"):
+    with pytest.raises(CatalogError, match="з номенклатури"):
         services.spec.add_line(designer, rev.id, part_id=999)
 
 
@@ -157,7 +157,7 @@ def test_migration_v11_fills_catalog_from_spec_lines(tmp_path):
     repos.db.close()
 
 
-# ---- фото деталі (v12) ----
+# ---- фото позиції (v12) ----
 
 def test_part_photo_set_read_replace_and_clear(services, admin, photo_file):
     part = services.parts.propose(admin, name="Датчик струму")
@@ -208,4 +208,96 @@ def test_migration_v12_adds_photo_column(tmp_path):
     repos = open_database(url)
     assert repos.db.query_one("SELECT version FROM schema_info")["version"] == SCHEMA_VERSION
     assert "photo_file_id" in repos.db.column_names("catalog_parts")
+    repos.db.close()
+
+
+# ---- групи і підгрупи (v13) ----
+
+def test_groups_tree_and_paths(services, admin):
+    groups = services.part_groups
+    fasteners = groups.create(admin, "Кріплення")
+    screws = groups.create(admin, "Гвинти", fasteners)
+    groups.create(admin, "Гайки", fasteners)
+    sensors = groups.create(admin, "Датчики")
+    tree = groups.tree()
+    assert [n.group.name for n in tree] == ["Датчики", "Кріплення"]
+    assert [n.group.name for n in tree[1].children] == ["Гайки", "Гвинти"]
+    assert groups.paths()[screws] == "Кріплення / Гвинти"
+    assert set(groups.descendant_ids(fasteners)) == {fasteners, screws, tree[1].children[0].group.id}
+    assert groups.descendant_ids(sensors) == [sensors]
+    assert [path for _, path in groups.choices()][:2] == ["Датчики", "Кріплення"]
+
+
+def test_group_names_unique_within_parent(services, admin):
+    groups = services.part_groups
+    top = groups.create(admin, "Кріплення")
+    groups.create(admin, "Гвинти", top)
+    with pytest.raises(CatalogError, match="уже є"):
+        groups.create(admin, "  кріплення ")
+    with pytest.raises(CatalogError, match="уже є"):
+        groups.create(admin, "ГВИНТИ", top)
+    groups.create(admin, "Гвинти")  # на іншому рівні можна
+    with pytest.raises(CatalogError, match="порожньою"):
+        groups.create(admin, "   ")
+    with pytest.raises(CatalogError, match="не знайдено"):
+        groups.create(admin, "Підгрупа", 9999)
+
+
+def test_only_admin_manages_groups(services, admin, designer, viewer):
+    top = services.part_groups.create(admin, "Кріплення")
+    for user in (designer, viewer):
+        with pytest.raises(AccessDenied):
+            services.part_groups.create(user, "Інше")
+        with pytest.raises(AccessDenied):
+            services.part_groups.rename(user, top, "Інше")
+        with pytest.raises(AccessDenied):
+            services.part_groups.delete(user, top)
+    services.part_groups.rename(admin, top, "Кріпильні вироби")
+    assert services.part_groups.get(top).name == "Кріпильні вироби"
+
+
+def test_delete_only_empty_group(services, admin):
+    groups = services.part_groups
+    top = groups.create(admin, "Кріплення")
+    sub = groups.create(admin, "Гвинти", top)
+    part = services.parts.propose(admin, name="Гвинт М3", group_id=sub)
+    with pytest.raises(CatalogError, match="підгрупи"):
+        groups.delete(admin, top)
+    with pytest.raises(CatalogError, match="1 позицій"):
+        groups.delete(admin, sub)
+    assert not groups.is_empty(sub)
+    services.parts.update(admin, part.id, group_id=None)
+    groups.delete(admin, sub)
+    groups.delete(admin, top)
+    assert groups.tree() == []
+    assert services.parts.get(part.id).group_id is None
+
+
+def test_part_group_set_by_proposer_and_checked(services, admin, designer):
+    sensors = services.part_groups.create(admin, "Датчики")
+    proposed = services.parts.propose(designer, name="Датчик струму", group_id=sensors)
+    assert proposed.group_id == sensors and proposed.is_pending
+    with pytest.raises(CatalogError, match="Групу номенклатури не знайдено"):
+        services.parts.propose(designer, name="Датчик тиску", group_id=9999)
+    with pytest.raises(AccessDenied):  # змінити групу після подання лише адміністратор
+        services.parts.update(designer, proposed.id, group_id=None)
+    assert services.parts.propose(admin, name="Клей").group_id is None
+
+
+def test_migration_v13_adds_groups(tmp_path):
+    """Стара база v12: позиції лишаються на місці без групи, таблиця груп порожня."""
+    url = f"sqlite:///{(tmp_path / 'v12.db').as_posix()}"
+    repos = open_database(url)
+    repos.db.execute("DROP INDEX ix_parts_group")
+    repos.db.execute("DROP INDEX ix_part_groups_parent")
+    repos.db.execute("ALTER TABLE catalog_parts DROP COLUMN group_id")
+    repos.db.execute("DROP TABLE part_groups")
+    repos.db.execute("UPDATE schema_info SET version = 12")
+    repos.db.execute("INSERT INTO catalog_parts (name, created_at) VALUES ('Гвинт', 'x')")
+    repos.db.close()
+    repos = open_database(url)
+    assert repos.db.query_one("SELECT version FROM schema_info")["version"] == SCHEMA_VERSION
+    assert "group_id" in repos.db.column_names("catalog_parts")
+    assert repos.part_groups.list_all() == []
+    assert [(p.name, p.group_id) for p in repos.parts.list()] == [("Гвинт", None)]
     repos.db.close()

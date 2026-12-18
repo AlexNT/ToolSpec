@@ -1,4 +1,4 @@
-"""Каталог комплектації з передмодерацією (з 18.12.2026, прохання Oleksii).
+"""Номенклатура з передмодерацією (з 18.12.2026, прохання Oleksii).
 
 Назва рядка специфікації більше не вводиться вручну, а вибирається з
 цього каталогу. Хто що може:
@@ -16,7 +16,11 @@
 Видалити схвалену позицію можна лише, коли на неї не посилається жоден
 рядок специфікації: інакше рядок лишився б без джерела назви.
 
-Фото деталі (v12): одне на позицію, файл лежить у спільній папці в
+Група (v13): позиція лежить в одній групі чи підгрупі або без групи
+(group_id None). Групу вибирає той, хто вносить позицію, змінює
+адміністратор разом з іншими полями. Самі групи веде part_group_service.py.
+
+Фото позиції (v12): одне на позицію, файл лежить у спільній папці в
 підпапці PARTS_PHOTO_DIR під назвою позиції. Ставить і прибирає фото той,
 хто може правити позицію: адміністратор будь-яку, конструктор лише свою
 пропозицію, поки її не схвалили.
@@ -38,7 +42,7 @@ PARTS_PHOTO_DIR = "_комплектація"
 
 class PartsService:
     def __init__(self, repos: Repositories, media: MediaService | None = None):
-        """media: звідки читати й куди писати фото деталей. None лише в
+        """media: звідки читати й куди писати фото позицій. None лише в
         тестах без фото: тоді додати фото не можна."""
         self.repos = repos
         self.media = media
@@ -59,7 +63,7 @@ class PartsService:
     def get(self, part_id: int) -> CatalogPart:
         part = self.repos.parts.get(part_id)
         if part is None:
-            raise CatalogError("Позицію каталогу комплектації не знайдено")
+            raise CatalogError("Позицію номенклатури не знайдено")
         return part
 
     def get_approved(self, part_id: int) -> CatalogPart:
@@ -94,6 +98,10 @@ class PartsService:
                 raise CatalogError("Посилання має починатися з http:// або https://")
         if "note" in values:
             values["note"] = values["note"].strip()
+        if values.get("group_id") is not None:
+            # Група (v13) має існувати: інакше позиція зникла б з дерева груп.
+            if self.repos.part_groups.get(values["group_id"]) is None:
+                raise CatalogError("Групу номенклатури не знайдено")
         return values
 
     def propose(self, user: User, **fields) -> CatalogPart:
@@ -134,7 +142,7 @@ class PartsService:
         own_pending = part.is_pending and part.proposed_by == user.id
         if not can_moderate_parts(user) and not own_pending:
             require_edit(user)  # спершу пояснення для ролі «Перегляд»
-            raise AccessDenied("Видаляти позиції каталогу комплектації може лише адміністратор")
+            raise AccessDenied("Видаляти позиції номенклатури може лише адміністратор")
         used = self.repos.parts.usage_count(part_id)
         if used:
             raise CatalogError(
@@ -144,7 +152,7 @@ class PartsService:
             self.repos.parts.delete(part_id)
             self.repos.files.delete_orphans()
 
-    # ---- фото деталі ----
+    # ---- фото позиції ----
 
     def set_photo(self, user: User, part_id: int, data: bytes | None,
                   suffix: str = ".png") -> None:
@@ -162,7 +170,7 @@ class PartsService:
             if data is not None:
                 check_photo(suffix, len(data))
                 if self.media is None:
-                    raise CatalogError("Фото деталей у цьому запуску недоступні")
+                    raise CatalogError("Фото позицій номенклатури в цьому запуску недоступні")
                 file_id = self.media.store_bytes(data, [PARTS_PHOTO_DIR], part.name, suffix)
             self.repos.parts.set_photo(part_id, file_id)
             self.repos.files.delete_orphans()
@@ -185,4 +193,4 @@ class PartsService:
     @staticmethod
     def _require_moderator(user: User) -> None:
         if not can_moderate_parts(user):
-            raise AccessDenied("Схвалювати і правити каталог комплектації може лише адміністратор")
+            raise AccessDenied("Схвалювати і правити номенклатуру може лише адміністратор")

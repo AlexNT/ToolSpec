@@ -69,7 +69,7 @@ class FilesRepo:
 
     def delete_orphans(self) -> int:
         """Видаляє файли, на які не посилається жодне фото, відео чи позиція
-        каталогу комплектації (фото деталі, v12). Повертає кількість."""
+        номенклатури (фото позиції, v12). Повертає кількість."""
         orphan_where = (
             " WHERE id NOT IN (SELECT file_id FROM photos WHERE file_id IS NOT NULL)"
             " AND id NOT IN (SELECT file_id FROM videos)"

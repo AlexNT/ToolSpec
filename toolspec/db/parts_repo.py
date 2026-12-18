@@ -1,4 +1,4 @@
-"""Доступ до каталогу комплектації (таблиця catalog_parts, з v11).
+"""Доступ до номенклатури (таблиця catalog_parts, з v11).
 
 Правила (хто пропонує, хто схвалює, унікальність назви) перевіряє
 services/parts_service.py, тут лише SQL.
@@ -11,7 +11,8 @@ from .database import Database
 from .timeutil import now_iso
 
 # Поля, які людина вводить у формі позиції. status і авторів пишуть окремі методи.
-_PART_COLUMNS = ("name", "line_type", "unit", "unit_price_cents", "url", "note")
+# group_id (v13): група номенклатури, None означає «без групи».
+_PART_COLUMNS = ("name", "line_type", "unit", "unit_price_cents", "url", "note", "group_id")
 
 _SELECT = (
     "SELECT p.*, COALESCE(u.login, '') AS proposer_login FROM catalog_parts p"
@@ -25,6 +26,7 @@ def _to_part(row: dict) -> CatalogPart:
         unit_price_cents=row["unit_price_cents"], url=row["url"], note=row["note"],
         status=row["status"], proposed_by=row["proposed_by"],
         proposer_login=row["proposer_login"], photo_file_id=row["photo_file_id"],
+        group_id=row["group_id"],
     )
 
 
@@ -89,6 +91,16 @@ class PartsRepo:
         """Скільки рядків специфікації посилаються на позицію."""
         row = self.db.query_one(
             "SELECT COUNT(*) AS n FROM spec_lines WHERE part_id = ?", (part_id,)
+        )
+        return int(row["n"])
+
+    def count_in_groups(self, group_ids: list[int]) -> int:
+        """Скільки позицій лежить у вказаних групах (для перевірки перед видаленням групи)."""
+        if not group_ids:
+            return 0
+        marks = ", ".join("?" for _ in group_ids)
+        row = self.db.query_one(
+            f"SELECT COUNT(*) AS n FROM catalog_parts WHERE group_id IN ({marks})", tuple(group_ids)
         )
         return int(row["n"])
 

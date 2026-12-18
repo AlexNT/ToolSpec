@@ -11,7 +11,7 @@
 revision_components з давніми записами лишилась у базі, інтерфейс її не
 показує.
 
-Назва рядка з 18.12.2026 береться лише з каталогу комплектації
+Назва рядка з 18.12.2026 береться лише з номенклатури
 (parts_service.py): add_line вимагає part_id схваленої позиції і сам
 копіює її назву, а переданий name ігнорує. Позначення (designation) більше
 не вводиться; у старих рядках воно лишилось і показується, якщо не порожнє.
@@ -38,7 +38,7 @@ class SpecService:
     def _approved_part(self, part_id) -> CatalogPart:
         part = self.repos.parts.get(int(part_id)) if part_id else None
         if part is None:
-            raise CatalogError("Виберіть назву з каталогу комплектації")
+            raise CatalogError("Виберіть назву з номенклатури")
         if part.is_pending:
             raise CatalogError(f"Позиція «{part.name}» ще чекає схвалення адміністратором")
         return part
@@ -70,7 +70,7 @@ class SpecService:
     def add_line(self, user: User, revision_id: int, **fields) -> int:
         require_revision_editable(self.repos, user, revision_id)
         if not fields.get("part_id"):
-            raise CatalogError("Виберіть назву з каталогу комплектації")
+            raise CatalogError("Виберіть назву з номенклатури")
         return self.repos.spec.add_line(revision_id, **self._validate_line(fields))
 
     def update_line(self, user: User, line_id: int, **fields) -> None:

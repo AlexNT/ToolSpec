@@ -1,4 +1,4 @@
-"""Вікна каталогу комплектації і діалог рядка специфікації без дисплея."""
+"""Вікна номенклатури і діалог рядка специфікації без дисплея."""
 
 import pytest
 
@@ -52,7 +52,7 @@ def test_spec_line_dialog_lists_only_approved(qapp, services, admin, designer, n
     dialog.name_combo.setEditText("гвинт м3х25")  # набрано руками, інший регістр
     assert dialog.values()["part_id"] == values["part_id"]
     dialog.name_combo.setEditText("Гайка М3")
-    with pytest.raises(ValueError, match="немає в каталозі"):
+    with pytest.raises(ValueError, match="немає в номенклатурі"):
         dialog.values()
     dialog.accept()  # з помилкою діалог не закривається
     assert no_boxes and dialog.result() == 0
@@ -121,21 +121,24 @@ def test_parts_dialog_for_admin_and_designer(qapp, services, admin, designer, mo
 def test_main_window_parts_button(qapp, services, admin, designer, viewer):
     services.parts.propose(designer, name="Гайка М3")
     window = MainWindow(Session(services, admin))
-    assert window.parts_action.text() == "Комплектація (1)"
+    assert window.parts_action.text() == "Номенклатура (1)"
     window.close()
     window = MainWindow(Session(services, designer))
-    assert window.parts_action.isVisible() and window.parts_action.text() == "Комплектація"
+    assert window.parts_action.isVisible() and window.parts_action.text() == "Номенклатура"
     window.close()
     window = MainWindow(Session(services, viewer))
     assert not window.parts_action.isVisible()
     window.close()
 
 
-def test_part_edit_dialog_has_only_name_and_photo(qapp, services, admin, photo_file, no_boxes):
+def test_part_edit_dialog_has_only_name_group_and_photo(qapp, services, admin, photo_file,
+                                                       no_boxes):
+    # З v13 (18.12.2026) у формі ще й група; ціни й посилання, як і раніше, немає.
     dialog = PartEditDialog()
     labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
               for i in range(dialog.form.rowCount())]
-    assert labels == ["Назва", "Фото деталі"]
+    assert labels == ["Назва", "Група", "Фото"]
+    assert dialog.values()["group_id"] is None
     assert dialog.photo_change() is None and not dialog.clear_btn.isEnabled()
     with pytest.raises(Exception, match="Непідтримуваний формат"):
         dialog.set_photo(b"abc", ".txt")
@@ -158,8 +161,8 @@ def test_parts_dialog_shows_photo_column_and_preview(qapp, services, admin):
     dialog = PartsDialog(Session(services, admin))
     headers = [dialog.table.horizontalHeaderItem(c).text()
                for c in range(dialog.table.columnCount())]
-    assert headers == ["Назва", "Фото", "Стан", "Вніс"]
-    assert [dialog.table.item(r, 1).text() for r in range(2)] == ["так", "-"]
+    assert headers == ["Назва", "Група", "Фото", "Стан", "Вніс"]
+    assert [dialog.table.item(r, 2).text() for r in range(2)] == ["так", "-"]
     dialog.table.selectRow(0)
     assert not dialog.preview.pixmap().isNull()
     dialog.table.selectRow(1)
@@ -201,7 +204,7 @@ def test_propose_part_with_photo_from_dialog(qapp, services, admin, monkeypatch,
     assert services.parts.photo_bytes(part) == png
 
     parts = PartsDialog(Session(services, admin))
-    assert parts.table.item(0, 1).text() == "так"
+    assert parts.table.item(0, 2).text() == "так"
     parts.table.selectRow(0)
     assert not parts.preview.pixmap().isNull()
 
@@ -241,3 +244,78 @@ def test_spec_link_column_opens_browser(qapp, services, designer, part, monkeypa
     tab._on_double_click(0, 2)  # назва: правка рядка
     tab._on_double_click(1, _URL_COL)  # порожнє посилання: теж правка
     assert len(opened) == 1 and len(edited) == 2
+
+
+# ---- групи і підгрупи (v13) ----
+
+def test_parts_dialog_filters_by_group(qapp, services, admin, designer):
+    groups = services.part_groups
+    fasteners = groups.create(admin, "Кріплення")
+    screws = groups.create(admin, "Гвинти", fasteners)
+    sensors = groups.create(admin, "Датчики")
+    services.parts.propose(admin, name="Гвинт М3", group_id=screws)
+    services.parts.propose(admin, name="Шайба 3", group_id=fasteners)
+    services.parts.propose(admin, name="Датчик струму", group_id=sensors)
+    services.parts.propose(admin, name="Клей")  # без групи
+
+    dialog = PartsDialog(Session(services, admin))
+    assert sorted(dialog.visible_names()) == ["Гвинт М3", "Датчик струму", "Клей", "Шайба 3"]
+    row = dialog.visible_names().index("Гвинт М3")
+    assert dialog.table.item(row, 1).text() == "Кріплення / Гвинти"
+    dialog.groups_panel.select(fasteners)  # група показує й підгрупи
+    assert sorted(dialog.visible_names()) == ["Гвинт М3", "Шайба 3"]
+    dialog.groups_panel.select(screws)
+    assert dialog.visible_names() == ["Гвинт М3"]
+    from toolspec.ui.part_groups_panel import NO_GROUP
+    dialog.groups_panel.select(NO_GROUP)
+    assert dialog.visible_names() == ["Клей"]
+    assert dialog.groups_panel.new_btn.isVisibleTo(dialog)
+
+    view = PartsDialog(Session(services, designer))  # групи бачить, керувати не може
+    assert view.groups_panel.tree.topLevelItemCount() == 2  # «Усі позиції» і «Без групи»
+    assert not view.groups_panel.new_btn.isVisibleTo(view)
+
+
+def test_new_part_goes_to_selected_group(qapp, services, admin, designer, monkeypatch,
+                                         no_boxes):
+    sensors = services.part_groups.create(admin, "Датчики")
+    monkeypatch.setattr(PartEditDialog, "exec",
+                        lambda d: d.name_edit.setText("Датчик струму") or True)
+    dialog = PartsDialog(Session(services, designer))
+    dialog.groups_panel.select(sensors)
+    dialog.add_btn.click()
+    part = services.parts.list_all()[0]
+    assert part.group_id == sensors and part.is_pending
+    assert dialog.visible_names() == ["Датчик струму"]
+
+
+def test_admin_changes_part_group_in_form(qapp, services, admin):
+    first = services.part_groups.create(admin, "Кріплення")
+    second = services.part_groups.create(admin, "Гвинти", first)
+    part = services.parts.propose(admin, name="Гвинт М3", group_id=first)
+    dialog = PartEditDialog(part, groups=services.part_groups.choices())
+    assert dialog.group_combo.currentData() == first
+    assert dialog.group_combo.itemText(2) == "Кріплення / Гвинти"
+    dialog.group_combo.setCurrentIndex(dialog.group_combo.findData(second))
+    services.parts.update(admin, part.id, **dialog.values())
+    assert services.parts.get(part.id).group_id == second
+
+
+def test_group_buttons_create_and_delete(qapp, services, admin, monkeypatch, no_boxes):
+    from PySide6.QtWidgets import QInputDialog
+    from toolspec.ui import part_groups_panel
+    names = iter(["Кріплення", "Гвинти"])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (next(names), True))
+    monkeypatch.setattr(part_groups_panel, "confirm", lambda *a: True)
+    dialog = PartsDialog(Session(services, admin))
+    panel = dialog.groups_panel
+    assert not panel.sub_btn.isEnabled()  # на «Усі позиції» підгрупу не створити
+    panel.new_btn.click()
+    top = panel.current_group_id()
+    panel.sub_btn.click()
+    sub = panel.current_group_id()
+    assert services.part_groups.get(sub).parent_id == top
+    services.parts.propose(admin, name="Гвинт М3", group_id=sub)
+    panel.delete_btn.click()  # непорожню не видалить, пояснення у вікні
+    assert "позицій" in no_boxes[-1]
+    assert services.part_groups.get(sub)

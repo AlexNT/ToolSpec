@@ -107,9 +107,9 @@ class MainWindow(QMainWindow):
                                can_manage_users(self.session.user))
         self.users_action = add("Користувачі", self._users, "users",
                                 can_manage_users(self.session.user))
-        # Каталог комплектації: адміністратор модерує, конструктор пропонує.
+        # Номенклатура: адміністратор модерує, конструктор пропонує.
         # Перегляду він не потрібен, специфікацію той не править.
-        self.parts_action = add("Комплектація", self._parts, "parts", edit)
+        self.parts_action = add("Номенклатура", self._parts, "parts", edit)
         self._update_parts_text()
         bar.addSeparator()
         self.dark_action = add("Темна тема", self._toggle_theme, "theme")
@@ -248,13 +248,13 @@ class MainWindow(QMainWindow):
     def _users(self) -> None:
         UsersDialog(self.session, self).exec()
 
-    # ---- каталог комплектації ----
+    # ---- номенклатура ----
 
     def _update_parts_text(self) -> None:
         """Адміністратору в підписі кнопки число пропозицій, що чекають схвалення."""
         pending = (self.session.services.parts.pending_count()
                    if can_moderate_parts(self.session.user) else 0)
-        self.parts_action.setText(f"Комплектація ({pending})" if pending else "Комплектація")
+        self.parts_action.setText(f"Номенклатура ({pending})" if pending else "Номенклатура")
 
     def _parts(self) -> None:
         PartsDialog(self.session, self).exec()

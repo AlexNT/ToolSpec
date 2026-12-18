@@ -52,7 +52,7 @@ def require_edit(user: User) -> None:
 
 
 def can_moderate_parts(user: User) -> bool:
-    """Схвалювати, правити й видаляти позиції каталогу комплектації."""
+    """Схвалювати, правити й видаляти позиції номенклатури."""
     return user.role == ROLE_ADMIN
 
 

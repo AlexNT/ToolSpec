@@ -44,7 +44,7 @@ LINE_TYPE_LABELS = {
     "material": "Матеріал",
 }
 
-# Стан позиції каталогу комплектації (таблиця catalog_parts, v11).
+# Стан позиції номенклатури (таблиця catalog_parts, v11).
 # Конструктор пропонує позицію (pending), адміністратор схвалює (approved);
 # у рядок специфікації можна взяти лише схвалену. Відхилена пропозиція
 # просто видаляється, окремого стану для неї немає.
@@ -148,7 +148,7 @@ class SpecLine:
     url: str
     note: str
     to_accounting: bool = True  # переносити рядок у звіт для бухгалтерії
-    part_id: int | None = None  # позиція каталогу комплектації; None у рядків до v11 без пари
+    part_id: int | None = None  # позиція номенклатури; None у рядків до v11 без пари
 
     @property
     def total_cents(self) -> int:
@@ -158,7 +158,7 @@ class SpecLine:
 
 @dataclass
 class CatalogPart:
-    """Позиція каталогу комплектації: звідси береться назва рядка специфікації.
+    """Позиція номенклатури: звідси береться назва рядка специфікації.
 
     Тип, одиниця, ціна і посилання тут типові: при виборі позиції вони
     підставляються в рядок специфікації, а там їх можна змінити (ціна в
@@ -176,11 +176,21 @@ class CatalogPart:
     status: str = PART_APPROVED
     proposed_by: int | None = None   # хто вніс або запропонував
     proposer_login: str = ""         # лише для показу (JOIN з users)
-    photo_file_id: int | None = None  # фото деталі (files.id), v12
+    photo_file_id: int | None = None  # фото позиції (files.id), v12
+    group_id: int | None = None       # група номенклатури (part_groups.id), v13; None: без групи
 
     @property
     def is_pending(self) -> bool:
         return self.status == PART_PENDING
+
+
+@dataclass
+class PartGroup:
+    """Група або підгрупа номенклатури (v13). parent_id None у груп верхнього рівня."""
+
+    id: int
+    parent_id: int | None
+    name: str
 
 
 @dataclass

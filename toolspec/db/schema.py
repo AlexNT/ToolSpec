@@ -30,13 +30,17 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   за одиницю на момент збирання і посиланням на постачальника.
   to_accounting (v9): 1, якщо рядок переноситься у звіт по специфікації
   для бази бухгалтерії; 0, якщо ні (наприклад, власна деталь без закупівлі).
-  part_id (v11): позиція каталогу комплектації, з якої взято назву рядка.
+  part_id (v11): позиція номенклатури, з якої взято назву рядка.
   designation з v11 не вводиться, колонка лишилась зі старими значеннями.
-- catalog_parts (v11): каталог комплектації, єдине джерело назв для рядків
+- catalog_parts (v11): номенклатура, єдине джерело назв для рядків
   специфікації. status: pending (запропонував конструктор, чекає
   адміністратора) або approved. Назву рядка специфікації сервіс копіює з
   позиції, а при перейменуванні позиції оновлює і рядки з цим part_id.
-  photo_file_id (v12): фото деталі, посилання на files.id або NULL.
+  photo_file_id (v12): фото позиції, посилання на files.id або NULL.
+  group_id (v13): група номенклатури (part_groups.id) або NULL, «без групи».
+- part_groups (v13): групи і підгрупи номенклатури, дерево довільної
+  вкладеності, як folders для виробів (parent_id NULL у груп верхнього
+  рівня). Позиція належить одній групі будь-якого рівня.
 - files: опис вкладених файлів (фото, відео). З v6 сам файл лежить у
   спільній папці (services/file_store.py), а rel_path тримає шлях відносно
   її кореня; content тоді порожній (нульової довжини, бо колонка NOT NULL
@@ -70,7 +74,7 @@ import re
 
 from .database import POSTGRES, Database, DatabaseError
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -136,7 +140,7 @@ _MIGRATIONS = {
     # Порожній рядок означає «після оновлення ще не входив»: коли саме люди
     # входили раніше, ніде не записано, тож вигадувати дату не будемо.
     10: ["ALTER TABLE users ADD COLUMN last_login_at VARCHAR(32) NOT NULL DEFAULT ''"],
-    # v11: каталог комплектації. Таблиця catalog_parts створюється з _TABLES.
+    # v11: номенклатура. Таблиця catalog_parts створюється з _TABLES.
     # Щоб список не був порожнім у перший день, у нього переносяться всі
     # різні назви з наявних рядків специфікації (одразу схваленими, бо їх уже
     # вносили люди з правом правки), і рядки прив'язуються до своїх позицій.
@@ -157,12 +161,17 @@ _MIGRATIONS = {
         ) WHERE part_id IS NULL
         """,
     ],
-    # v12: фото позиції каталогу комплектації (прохання Oleksii 18.12.2026:
+    # v12: фото позиції номенклатури (прохання Oleksii 18.12.2026:
     # у формі позиції лише назва і фото). photo_file_id посилається на
     # files.id; без REFERENCES, бо в _TABLES catalog_parts стоїть раніше за
     # files, і в PostgreSQL посилання на ще не створену таблицю впало б.
     # Файл не зникне з-під позиції: FilesRepo.delete_orphans його не чіпає.
     12: ["ALTER TABLE catalog_parts ADD COLUMN photo_file_id INTEGER"],
+    # v13: групи і підгрупи номенклатури (прохання Oleksii 18.12.2026).
+    # Таблицю part_groups створює _TABLES (вона там стоїть перед
+    # catalog_parts, тож REFERENCES працює і в новій базі, і тут). Наявні
+    # позиції лишаються без групи, розкладає їх адміністратор.
+    13: ["ALTER TABLE catalog_parts ADD COLUMN group_id INTEGER REFERENCES part_groups(id)"],
 }
 
 _TABLES = [
@@ -236,6 +245,15 @@ _TABLES = [
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS part_groups (
+        id {pk},
+        parent_id INTEGER REFERENCES part_groups(id),
+        name VARCHAR(200) NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        created_by INTEGER REFERENCES users(id)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS catalog_parts (
         id {pk},
         name VARCHAR(300) NOT NULL,
@@ -251,7 +269,8 @@ _TABLES = [
         created_at VARCHAR(32) NOT NULL DEFAULT '',
         approved_by INTEGER REFERENCES users(id),
         approved_at VARCHAR(32) NOT NULL DEFAULT '',
-        photo_file_id INTEGER
+        photo_file_id INTEGER,
+        group_id INTEGER REFERENCES part_groups(id)
     )
     """,
     """
@@ -341,6 +360,8 @@ _INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_folders_parent ON folders(parent_id)",
     "CREATE INDEX IF NOT EXISTS ix_comments_item ON item_comments(item_id)",
     "CREATE INDEX IF NOT EXISTS ix_spec_part ON spec_lines(part_id)",
+    "CREATE INDEX IF NOT EXISTS ix_parts_group ON catalog_parts(group_id)",
+    "CREATE INDEX IF NOT EXISTS ix_part_groups_parent ON part_groups(parent_id)",
     # Одна пошта не може належати двом користувачам. Частковий індекс
     # (WHERE) однаково працює в SQLite і PostgreSQL і пропускає порожні.
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_email ON users(email) WHERE email <> ''",

@@ -1,4 +1,4 @@
-"""Фото деталі в каталозі комплектації: перегляд і вибір у формі позиції.
+"""Фото позиції номенклатури: перегляд і вибір у формі позиції.
 
 PartPhotoBox стоїть у PartEditDialog (parts_dialog.py) і лише запам'ятовує,
 що людина зробила з фото: вибрала файл, вставила з буфера чи прибрала.
@@ -92,7 +92,7 @@ class PartPhotoBox(QWidget):
 
     def _choose_file(self) -> None:
         patterns = " ".join(f"*{s}" for s in sorted(PHOTO_SUFFIXES))
-        path, _ = QFileDialog.getOpenFileName(self, "Фото деталі", "",
+        path, _ = QFileDialog.getOpenFileName(self, "Фото позиції", "",
                                               f"Зображення ({patterns})")
         if path:
             guarded(self, lambda: self.set_photo(read_checked(Path(path), check_photo),

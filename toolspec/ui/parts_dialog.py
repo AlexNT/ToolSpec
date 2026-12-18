@@ -1,39 +1,47 @@
-"""Вікно каталогу комплектації і форма однієї позиції.
+"""Вікно номенклатури і форма однієї позиції.
 
-Каталог відкривається кнопкою «Комплектація» на панелі головного вікна.
+Каталог відкривається кнопкою «Номенклатура» на панелі головного вікна.
 Адміністратор бачить запропоновані позиції вгорі зі станом «очікує
 схвалення», схвалює, править і видаляє. Конструктор бачить той самий
 список і може лише запропонувати нову позицію або відкликати свою
 пропозицію, поки її не схвалили. Усі правила перевіряє
 services/parts_service.py, тут лише кнопки.
 
-Форма позиції з 18.12.2026 (прохання Oleksii) має лише назву і фото
-деталі. Ціна, посилання, тип, одиниця і примітка задаються в самому
-рядку специфікації (spec_line_dialog.py). Віджет фото деталі лежить у
+Форма позиції з 18.12.2026 (прохання Oleksii) має лише назву і
+фото. Ціна, посилання, тип, одиниця і примітка задаються в самому
+рядку специфікації (spec_line_dialog.py). Віджет фото позиції лежить у
 part_photo.py.
+
+Групи і підгрупи (v13): дерево ліворуч (part_groups_panel.py) фільтрує
+таблицю, у формі позиції є список «Група». Нова позиція за замовчуванням
+потрапляє в групу, вибрану в дереві.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 from ..models import PART_STATUS_LABELS, CatalogPart
 from ..services.permissions import can_moderate_parts
 from .common import USER_ERRORS, Session, confirm, guarded
 from .dialogs import _FormDialog
+from .part_groups_panel import PartGroupsPanel
 from .part_photo import PartPhotoBox, make_preview_label, show_photo
 
 
 class PartEditDialog(_FormDialog):
-    """Нова позиція (part=None) або правка наявної: назва і фото деталі.
+    """Нова позиція (part=None) або правка наявної: назва, група і фото.
 
     name: початкова назва нової позиції, наприклад те, що людина вже
     набрала в полі назви рядка специфікації.
     photo: байти наявного фото для показу (читає викликач через сервіс).
+    groups: пари (id, шлях) з PartGroupService.choices; group_id: група,
+    вибрана спочатку (для нової позиції це група з дерева вікна).
     values() дає поля для PartsService, photo_change() нове фото або None,
     якщо фото не чіпали. Саме фото обробляє PartPhotoBox (part_photo.py),
     методи нижче лише передають йому виклики, щоб викликачам і тестам не
@@ -41,17 +49,27 @@ class PartEditDialog(_FormDialog):
     """
 
     def __init__(self, part: CatalogPart | None = None, name: str = "", photo: bytes = b"",
-                 parent=None):
-        super().__init__("Позиція комплектації", parent)
+                 parent=None, groups: list[tuple[int, str]] | None = None,
+                 group_id: int | None = None):
+        super().__init__("Позиція номенклатури", parent)
         self.name_edit = QLineEdit(part.name if part else name)
+        # Перший пункт «(без групи)» з даними None, далі групи шляхом «Група / Підгрупа».
+        self.group_combo = QComboBox()
+        self.group_combo.addItem("(без групи)", None)
+        for gid, path in groups or []:
+            self.group_combo.addItem(path, gid)
+        wanted = part.group_id if part else group_id
+        index = self.group_combo.findData(wanted) if wanted is not None else 0
+        self.group_combo.setCurrentIndex(max(index, 0))
         self.photo_box = PartPhotoBox(photo)
         self.photo_label = self.photo_box.label
         self.clear_btn = self.photo_box.clear_btn
         self.form.addRow("Назва", self.name_edit)
-        self.form.addRow("Фото деталі", self.photo_box)
+        self.form.addRow("Група", self.group_combo)
+        self.form.addRow("Фото", self.photo_box)
 
     def values(self) -> dict:
-        return {"name": self.name_edit.text()}
+        return {"name": self.name_edit.text(), "group_id": self.group_combo.currentData()}
 
     def photo_change(self) -> tuple[bytes | None, str] | None:
         """None: фото не змінювали. (None, ""): прибрати. (байти, ".png"): нове."""
@@ -78,7 +96,8 @@ def _apply_photo(session: Session, parent, part_id: int, dialog: PartEditDialog)
     return ok
 
 
-def propose_part(session: Session, parent, name: str = "") -> CatalogPart | None:
+def propose_part(session: Session, parent, name: str = "",
+                 group_id: int | None = None) -> CatalogPart | None:
     """Форма нової позиції і запис через сервіс. Спільна для вікна каталогу і
     діалогу рядка специфікації.
 
@@ -88,7 +107,8 @@ def propose_part(session: Session, parent, name: str = "") -> CatalogPart | None
     (наприклад, немає папки Диска), позиція лишається без фото, і людина
     бачить чому.
     """
-    dialog = PartEditDialog(name=name, parent=parent)
+    dialog = PartEditDialog(name=name, parent=parent,
+                            groups=session.services.part_groups.choices(), group_id=group_id)
     if not dialog.exec():
         return None
     ok, part = guarded(parent, lambda: session.services.parts.propose(
@@ -104,7 +124,7 @@ def propose_part(session: Session, parent, name: str = "") -> CatalogPart | None
     return session.services.parts.get(part.id)
 
 
-_HEADERS = ["Назва", "Фото", "Стан", "Вніс"]
+_HEADERS = ["Назва", "Група", "Фото", "Стан", "Вніс"]
 
 
 class PartsDialog(QDialog):
@@ -112,8 +132,10 @@ class PartsDialog(QDialog):
         super().__init__(parent)
         self.session = session
         self.moderator = can_moderate_parts(session.user)
-        self.setWindowTitle("Каталог комплектації")
+        self.setWindowTitle("Номенклатура")
         self.parts: list[CatalogPart] = []
+        self.group_paths: dict[int, str] = {}
+        self.groups_panel = PartGroupsPanel(session)
 
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Пошук за назвою")
@@ -146,16 +168,28 @@ class PartsDialog(QDialog):
             buttons.addWidget(btn)
         buttons.addStretch(1)
         buttons.addWidget(close_btn)
+        # Праворуч від дерева груп: пошук, таблиця і фото вибраної позиції.
+        right = QWidget()
         middle = QHBoxLayout()
         middle.addWidget(self.table, 1)
         middle.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignTop)
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.addWidget(self.filter_edit)
+        right_layout.addLayout(middle)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.groups_panel)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([260, 840])
         layout = QVBoxLayout(self)
-        layout.addWidget(self.filter_edit)
-        layout.addLayout(middle)
+        layout.addWidget(splitter, 1)
         layout.addWidget(hint)
         layout.addLayout(buttons)
 
         self.filter_edit.textChanged.connect(self._apply_filter)
+        # Нова чи перейменована група змінює і шляхи в колонці «Група».
+        self.groups_panel.group_selected.connect(lambda _v: self._fill(self._selected_id()))
         self.table.itemSelectionChanged.connect(self._show_preview)
         self.add_btn.clicked.connect(self._add)
         self.edit_btn.clicked.connect(self._edit)
@@ -164,15 +198,17 @@ class PartsDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         if self.moderator:
             self.table.doubleClicked.connect(self._edit)
-        self.resize(900, 480)
+        self.resize(1100, 520)
         self._fill()
 
     def _fill(self, select_id: int | None = None) -> None:
         self.parts = self.session.services.parts.list_all()
+        self.group_paths = self.session.services.part_groups.paths()
         self.table.setRowCount(len(self.parts))
         for row, part in enumerate(self.parts):
             values = (
-                part.name, "так" if part.photo_file_id is not None else "-",
+                part.name, self.group_paths.get(part.group_id, ""),
+                "так" if part.photo_file_id is not None else "-",
                 PART_STATUS_LABELS.get(part.status, part.status), part.proposer_login,
             )
             for col, text in enumerate(values):
@@ -182,18 +218,32 @@ class PartsDialog(QDialog):
             if part.id == select_id:
                 self.table.selectRow(row)
         self.table.resizeColumnsToContents()
-        self._apply_filter(self.filter_edit.text())
+        self._apply_filter()
         self._show_preview()
 
-    def _apply_filter(self, text: str) -> None:
-        """Ховає рядки, де назва не містить введеного (без урахування регістру)."""
-        needle = text.strip().lower()
+    def _apply_filter(self, *_args) -> None:
+        """Ховає рядки поза вибраною групою (з підгрупами) і ті, де назва не
+        містить введеного в пошуку (без урахування регістру)."""
+        needle = self.filter_edit.text().strip().lower()
+        groups = self.groups_panel.filter_ids()
         for row, part in enumerate(self.parts):
-            self.table.setRowHidden(row, bool(needle) and needle not in part.name.lower())
+            hidden = (groups is not None and part.group_id not in groups) or (
+                bool(needle) and needle not in part.name.lower())
+            self.table.setRowHidden(row, hidden)
+
+    def visible_names(self) -> list[str]:
+        """Назви позицій, що зараз видно в таблиці (для тестів і перевірок)."""
+        return [p.name for row, p in enumerate(self.parts) if not self.table.isRowHidden(row)]
 
     def _current(self) -> CatalogPart | None:
         row = self.table.currentRow()
-        return self.parts[row] if 0 <= row < len(self.parts) else None
+        if not (0 <= row < len(self.parts)) or self.table.isRowHidden(row):
+            return None  # прихована фільтром позиція не має змінюватись кнопками
+        return self.parts[row]
+
+    def _selected_id(self) -> int | None:
+        part = self._current()
+        return part.id if part else None
 
     def _photo_bytes(self, part: CatalogPart) -> bytes:
         """Фото позиції або b"" з причиною в журналі: недоступна папка Диска
@@ -217,7 +267,8 @@ class PartsDialog(QDialog):
             show_photo(self.preview, data)
 
     def _add(self) -> None:
-        part = propose_part(self.session, self, self.filter_edit.text().strip())
+        part = propose_part(self.session, self, self.filter_edit.text().strip(),
+                            self.groups_panel.current_group_id())
         if part is not None:
             self._fill(part.id)
 
@@ -225,7 +276,8 @@ class PartsDialog(QDialog):
         part = self._current()
         if part is None or not self.moderator:
             return
-        dialog = PartEditDialog(part, photo=self._photo_bytes(part), parent=self)
+        dialog = PartEditDialog(part, photo=self._photo_bytes(part), parent=self,
+                                groups=self.session.services.part_groups.choices())
         if dialog.exec():
             ok, _ = guarded(self, lambda: self.session.services.parts.update(
                 self.session.user, part.id, **dialog.values()))

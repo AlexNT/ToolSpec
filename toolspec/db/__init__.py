@@ -14,6 +14,7 @@ from .files_repo import FilesRepo
 from .folders_repo import FoldersRepo
 from .items_repo import ItemsRepo
 from .media_repo import MediaRepo
+from .part_groups_repo import PartGroupsRepo
 from .parts_repo import PartsRepo
 from .revisions_repo import RevisionsRepo
 from .schema import create_schema
@@ -34,6 +35,7 @@ class Repositories:
     comments: CommentsRepo
     ratings: RatingsRepo
     parts: PartsRepo
+    part_groups: PartGroupsRepo
 
 
 def open_database(url: str, search_path: str | None = None) -> Repositories:
@@ -63,4 +65,5 @@ def open_database(url: str, search_path: str | None = None) -> Repositories:
         comments=CommentsRepo(db),
         ratings=RatingsRepo(db),
         parts=PartsRepo(db),
+        part_groups=PartGroupsRepo(db),
     )
