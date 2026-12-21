@@ -3,6 +3,8 @@ __pycache__/
 .pytest_cache/
 # Робоча база і фото користувача
 data/
+# Тестові 3D-моделі (tests/test_printed_parts*.py) не дані користувача, вони потрібні в git
+!tests/data/
 toolspec.json
 build/
 dist/
