@@ -44,6 +44,16 @@ LINE_TYPE_LABELS = {
     "material": "Матеріал",
 }
 
+# Пластики для друкованої деталі (v17): лише підказка у випадному списку,
+# поле вільне, можна вписати будь-який інший матеріал.
+PRINT_MATERIALS = ("PLA", "PETG", "ABS", "ASA", "TPU", "PA (нейлон)", "PC", "Смола")
+
+# Найбільша вага друкованої деталі, 100 кг у міліграмах: захист від
+# помилкового введення, реальні деталі важать грами чи сотні грамів.
+MAX_PRINT_WEIGHT_MG = 100_000_000
+# Найдовша назва пластику, як VARCHAR(100) у spec_lines.print_material.
+MAX_PRINT_MATERIAL = 100
+
 # Стан позиції номенклатури (таблиця catalog_parts, v11).
 # Конструктор пропонує позицію (pending), адміністратор схвалює (approved);
 # у рядок специфікації можна взяти лише схвалену. Відхилена пропозиція
@@ -194,6 +204,23 @@ class SpecLine:
     # Для рядка з ціною в $ unit_price_cents тримає гривневий еквівалент на
     # момент введення, лише для довідки; показ рахується за поточним курсом.
     unit_price_usd_e4: int | None = None
+    # Друкована деталь (v17). Вага в міліграмах (12,5 г = 12500), пластик
+    # довільним текстом, файл моделі STL/STEP і мініатюра PNG як files.id.
+    is_printed: bool = False
+    print_weight_mg: int = 0
+    print_material: str = ""
+    model_file_id: int | None = None
+    model_thumb_file_id: int | None = None
+
+    @property
+    def print_summary(self) -> str:
+        """Коротко про друк для таблиці: «PETG, 12,5 г». Порожньо, якщо деталь не друкована."""
+        if not self.is_printed:
+            return ""
+        parts = [self.print_material] if self.print_material else []
+        if self.print_weight_mg:
+            parts.append(f"{format_weight(self.print_weight_mg)} г")
+        return ", ".join(parts) or "так"
 
     @property
     def is_usd(self) -> bool:
@@ -331,6 +358,12 @@ def format_size(size_bytes: int) -> str:
     if size_bytes < 1024 * 1024:
         return f"{max(1, round(size_bytes / 1024))} КБ"
     return f"{size_bytes / (1024 * 1024):.1f} МБ".replace(".", ",")
+
+
+def format_weight(weight_mg: int) -> str:
+    """Міліграми в грами для людини: 12500 -> «12,5», 3000 -> «3». До 0,1 г."""
+    grams = round(weight_mg / 1000, 1)
+    return f"{grams:g}".replace(".", ",")
 
 
 def format_money(cents: int | None) -> str:

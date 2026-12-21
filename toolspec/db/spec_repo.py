@@ -8,6 +8,8 @@ from .database import Database
 _SPEC_COLUMNS = (
     "position", "designation", "name", "line_type", "quantity", "unit",
     "unit_price_cents", "url", "note", "to_accounting", "part_id", "unit_price_usd_e4",
+    # v17: друкована деталь.
+    "is_printed", "print_weight_mg", "print_material", "model_file_id", "model_thumb_file_id",
 )
 
 
@@ -15,6 +17,7 @@ def _to_line(row: dict) -> SpecLine:
     line = SpecLine(**{k: row[k] for k in ("id", "revision_id", *_SPEC_COLUMNS)})
     # У базі прапорець цілим 0/1 (однаково для SQLite і PostgreSQL).
     line.to_accounting = bool(line.to_accounting)
+    line.is_printed = bool(line.is_printed)
     return line
 
 
@@ -62,6 +65,13 @@ class SpecRepo:
 
     def delete_line(self, line_id: int) -> None:
         self.db.execute("DELETE FROM spec_lines WHERE id = ?", (line_id,))
+
+    def set_model(self, line_id: int, model_file_id: int | None,
+                  thumb_file_id: int | None) -> None:
+        """Файл 3D-моделі рядка і його мініатюра (v17); None прибирає посилання."""
+        self.db.execute(
+            "UPDATE spec_lines SET model_file_id = ?, model_thumb_file_id = ? WHERE id = ?",
+            (model_file_id, thumb_file_id, line_id))
 
     def legacy_prices(self) -> list[tuple[int, int]]:
         """(id, копійки) рядків, ціна яких ще в гривнях (v15: unit_price_usd_e4 IS NULL)."""

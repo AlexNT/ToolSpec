@@ -3,7 +3,8 @@
 Прохання Oleksii: у специфікації видно картинки позицій. Яке фото
 показується, вирішено так само, як у повному звіті (services/report_service.py):
 фото позиції номенклатури, а якщо в позиції фото немає, перше фото,
-прив'язане до самого рядка (старі фото деталей до номенклатури).
+прив'язане до самого рядка (старі фото деталей до номенклатури), а без
+обох мініатюра 3D-моделі друкованої деталі (v17, print_models.py).
 
 Фото лежать у спільній папці Google Диска, і читати їх щоразу при
 перемальовуванні таблиці було б повільно, тому готові мініатюри
@@ -56,6 +57,9 @@ class SpecThumbs:
         for line in lines:
             part = parts.get(line.part_id) if line.part_id else None
             file_id = part.photo_file_id if part and part.photo_file_id else line_photo.get(line.id)
+            if not file_id:
+                # v17: мініатюра 3D-моделі друкованої деталі, якщо фото немає.
+                file_id = line.model_thumb_file_id
             pixmap = self._thumb(file_id) if file_id else None
             if pixmap is not None:
                 result[line.id] = pixmap

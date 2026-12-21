@@ -18,6 +18,7 @@ from .media_layout import MediaLayout
 from .media_service import MediaService
 from .part_group_service import PartGroupService
 from .parts_service import PartsService
+from .print_models import PrintModelService
 from .report_service import ReportService
 from .spec_service import SpecService
 
@@ -39,6 +40,8 @@ class AppServices:
     reports: ReportService
     # Перенесення фото і відео на Диску за деревом каталогів (media_layout.py).
     layout: MediaLayout
+    # 3D-моделі друкованих деталей у рядках специфікації (v17, print_models.py).
+    print_models: PrintModelService
 
     def close(self) -> None:
         self.repos.db.close()
@@ -78,4 +81,5 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
         rates=rates,
         reports=ReportService(repos, catalog, folders, media, parts, rates),
         layout=layout,
+        print_models=PrintModelService(repos, media),
     )

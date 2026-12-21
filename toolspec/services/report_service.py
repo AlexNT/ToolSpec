@@ -146,7 +146,7 @@ class ReportService:
             position=line.position, name=line.name, quantity=line.quantity, unit=line.unit,
             unit_price_uah_cents=line.unit_price_uah_cents(rate),
             total_uah_cents=line.total_uah_cents(rate),
-            url=line.url, note=line.note, designation=line.designation,
+            url=line.url, note=_note_with_print(line), designation=line.designation,
         )
         if line_photos is None:
             return result
@@ -156,6 +156,9 @@ class ReportService:
         elif line.id in line_photos:
             photo = photos_by_id[line_photos[line.id]]
             data = self._read(report, lambda: self.media.photo_bytes(photo))
+        elif line.model_thumb_file_id is not None:
+            # v17: друкована деталь без фото показується мініатюрою моделі.
+            data = self._read(report, lambda: self.media.file_bytes(line.model_thumb_file_id))
         else:
             return result
         if data:
@@ -175,3 +178,11 @@ class ReportService:
             report.missing_photos += 1
             return None
         return data
+
+
+def _note_with_print(line: SpecLine) -> str:
+    """Примітка рядка, а для друкованої деталі (v17) ще й «Друк: PETG, 12,5 г»."""
+    if not line.is_printed:
+        return line.note
+    printed = f"Друк: {line.print_summary}"
+    return f"{line.note}; {printed}" if line.note else printed

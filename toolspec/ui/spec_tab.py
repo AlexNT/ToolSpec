@@ -28,6 +28,12 @@
 фото позиції номенклатури, а без нього перше фото рядка. Читання й кеш у
 spec_thumbs.py; без фото чи з недоступним файлом клітинка порожня.
 
+Друковані деталі (v17, 21.12.2026, прохання Oleksii): колонка «Друк» з
+пластиком і вагою («PETG, 12,5 г») показується, лише якщо у виробі є такі
+рядки. Мініатюра 3D-моделі йде в колонку «Фото», коли іншого фото в рядку
+немає (spec_thumbs.py). Модель прикріплюється після збереження рядка
+(_apply_model).
+
 Кнопки «Звіт PDF» (повний, з фото) і «Звіт скорочений» (18.12.2026,
 прохання Oleksii) видно всім ролям: звіт лише читає специфікацію. Сама
 робота в ui/report_export.py.
@@ -52,11 +58,12 @@ from .spec_line_dialog import SpecLineDialog
 from .spec_thumbs import THUMB_H, THUMB_W, SpecThumbs
 
 _HEADERS = ["№", "Фото", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
-            "Ціна, $", "Бухг.", "Посилання", "Примітка"]
+            "Ціна, $", "Бухг.", "Друк", "Посилання", "Примітка"]
 _PHOTO_COL = _HEADERS.index("Фото")
 _DESIGNATION_COL = _HEADERS.index("Позначення")
 _NAME_COL = _HEADERS.index("Назва")
 _URL_COL = _HEADERS.index("Посилання")
+_PRINT_COL = _HEADERS.index("Друк")
 # Що пишеться в клітинці замість повної адреси.
 LINK_CAPTION = "Посилання"
 
@@ -152,7 +159,7 @@ class SpecTab(QWidget):
                 str(line.position), "", line.designation, line.name,
                 _qty(line.quantity), line.unit, format_money(line.unit_price_uah_cents(rate)),
                 format_money(line.total_uah_cents(rate)), format_usd(line.unit_price_usd_e4),
-                "так" if line.to_accounting else "-",
+                "так" if line.to_accounting else "-", line.print_summary,
                 LINK_CAPTION if line.url else "", line.note,
             ]
             for col, text in enumerate(values):
@@ -175,6 +182,8 @@ class SpecTab(QWidget):
                 url_cell.setToolTip(line.url)
         # «Позначення»: лише для старих рядків, де воно заповнене.
         self.table.setColumnHidden(_DESIGNATION_COL, not any(line.designation for line in lines))
+        # «Друк» (v17): лише коли у виробі є друковані деталі.
+        self.table.setColumnHidden(_PRINT_COL, not any(line.is_printed for line in lines))
         self.table.resizeColumnsToContents()
         # resizeColumnsToContents підганяє і колонку фото: повертаємо сталу ширину.
         self.table.setColumnWidth(_PHOTO_COL, THUMB_W + 8)
@@ -233,11 +242,25 @@ class SpecTab(QWidget):
     def _add(self) -> None:
         dialog = SpecLineDialog(self.session, parent=self)
         if dialog.exec():
-            ok, _ = guarded(self, lambda: self.session.services.spec.add_line(
+            ok, line_id = guarded(self, lambda: self.session.services.spec.add_line(
                 self.session.user, self.revision_id, **dialog.values()))
             if ok:
+                self._apply_model(line_id, dialog.model_change())
                 self._fill()
                 self.changed.emit()
+
+    def _apply_model(self, line_id: int, change) -> None:
+        """Прикріплює чи прибирає 3D-модель уже збереженого рядка (v17).
+
+        Окремим кроком після add_line/update_line: новому рядку потрібен id.
+        Якщо файл не записався (Диск недоступний), сам рядок лишається
+        збереженим, а людина бачить причину.
+        """
+        if change is None:
+            return
+        data, suffix, thumb = change
+        guarded(self, lambda: self.session.services.print_models.set_model(
+            self.session.user, line_id, data, suffix, thumb))
 
     def _edit(self, *_args) -> None:
         line = self._current_line()
@@ -248,6 +271,7 @@ class SpecTab(QWidget):
             ok, _ = guarded(self, lambda: self.session.services.spec.update_line(
                 self.session.user, line.id, **dialog.values()))
             if ok:
+                self._apply_model(line.id, dialog.model_change())
                 self._fill()
                 self.changed.emit()
 

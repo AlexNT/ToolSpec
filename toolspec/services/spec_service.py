@@ -34,13 +34,19 @@ price_usd_e4 (ввели в $, нічого не перераховується)
 номенклатури, кількість, одиниця, ціна (у $ як є, стара гривнева теж як
 є, без перерахунку), посилання, примітка, «Бухг.» і тип; номер рядка
 новий, у кінці специфікації, у тому ж порядку. Фото рядків не копіюються.
+
+Друкована деталь (v17, прохання Oleksii 21.12.2026): is_printed,
+print_weight_mg (вага в міліграмах), print_material (пластик) перевіряє
+_validate_print. Файл 3D-моделі з мініатюрою ставить окремий
+PrintModelService (print_models.py). Копія рядка бере ті самі файли моделі.
 """
 
 from __future__ import annotations
 
 from ..db import Repositories
 from ..models import (
-    LINE_TYPE_LABELS, CatalogPart, SpecLine, User, uah_cents_to_usd_e4, usd_e4_to_uah_cents,
+    LINE_TYPE_LABELS, MAX_PRINT_MATERIAL, MAX_PRINT_WEIGHT_MG, CatalogPart, SpecLine, User,
+    uah_cents_to_usd_e4, usd_e4_to_uah_cents,
 )
 from .exchange_rate import ExchangeRates
 from .guards import CatalogError, require_revision_editable
@@ -93,6 +99,7 @@ class SpecService:
         if "to_accounting" in fields:
             # bool у 0/1: колонка INTEGER, а psycopg не перетворює bool на ціле.
             fields["to_accounting"] = 1 if fields["to_accounting"] else 0
+        _validate_print(fields)
         return fields
 
     def _convert_price(self, fields: dict) -> None:
@@ -157,7 +164,13 @@ class SpecService:
     def update_line(self, user: User, line_id: int, **fields) -> None:
         line = self._line(line_id)
         require_revision_editable(self.repos, user, line.revision_id)
-        self.repos.spec.update_line(line_id, **self._validate_line(fields))
+        fields = self._validate_line(fields)
+        with self.repos.db.transaction():
+            self.repos.spec.update_line(line_id, **fields)
+            if line.model_file_id is not None and fields.get("is_printed") == 0:
+                # Галочку «друкована» зняли: модель від'єднано, запис files без
+                # посилань прибирається (сам файл у папці лишається).
+                self.repos.files.delete_orphans()
 
     def delete_line(self, user: User, line_id: int) -> None:
         """Видаляє рядок разом з його фото (каскад у базі) і непотрібними файлами."""
@@ -180,6 +193,12 @@ class SpecService:
             "part_id": line.part_id, "name": line.name, "quantity": line.quantity,
             "unit": line.unit, "url": line.url, "note": line.note,
             "to_accounting": bool(line.to_accounting), "line_type": line.line_type,
+            # v17: друкована деталь. Модель і мініатюра не копіюються файлом:
+            # нова копія рядка посилається на ті самі files.id (як копія
+            # позиції номенклатури посилається на те саме фото).
+            "is_printed": bool(line.is_printed), "print_weight_mg": line.print_weight_mg,
+            "print_material": line.print_material, "model_file_id": line.model_file_id,
+            "model_thumb_file_id": line.model_thumb_file_id,
         }
         if line.is_usd:
             fields["price_usd_e4"] = line.unit_price_usd_e4
@@ -202,7 +221,8 @@ class SpecService:
         """
         require_revision_editable(self.repos, user, revision_id)
         allowed = {"part_id", "quantity", "unit", "url", "note", "to_accounting",
-                   "line_type", "price_usd_e4", "unit_price_cents"}
+                   "line_type", "price_usd_e4", "unit_price_cents",
+                   "is_printed", "print_weight_mg", "print_material"}
         prepared, skipped = [], []
         for source in lines:
             part_id = source.get("part_id")
@@ -211,14 +231,58 @@ class SpecService:
                 skipped.append(str(source.get("name") or "без назви"))
                 continue
             fields = {k: v for k, v in source.items() if k in allowed}
-            prepared.append(self._validate_line(fields))
+            fields = self._validate_line(fields)
+            if fields.get("is_printed"):
+                # Модель з буфера лише тоді, коли такий запис files ще є: буфер
+                # міг пролежати, поки файл прибрали як непотрібний.
+                for key in ("model_file_id", "model_thumb_file_id"):
+                    file_id = source.get(key)
+                    if file_id and self.repos.files.meta(int(file_id)) is not None:
+                        fields[key] = int(file_id)
+            prepared.append(fields)
         with self.repos.db.transaction():
             for fields in prepared:
                 self.repos.spec.add_line(revision_id, **fields)
         return len(prepared), skipped
+
+    def get_line(self, line_id: int) -> SpecLine:
+        """Рядок за id. CatalogError, якщо його немає."""
+        return self._line(line_id)
 
     def _line(self, line_id: int) -> SpecLine:
         line = self.repos.spec.get_line(line_id)
         if line is None:
             raise CatalogError("Рядок специфікації не знайдено")
         return line
+
+
+def _validate_print(fields: dict) -> None:
+    """Поля друкованої деталі (v17): перевіряє і приводить до колонок бази.
+
+    is_printed=False очищає вагу, пластик і посилання на модель: рядок
+    перестає бути друкованим, і старі значення в ньому лише заплутували б.
+    Самі файли моделі в папці лишаються (спільну папку з клієнтів не
+    чистимо), рядок files прибере delete_orphans.
+    Модель задається не тут, а через PrintModelService.set_model, бо їй
+    потрібен файл і мініатюра; model_file_id напряму з інтерфейсу не приймається.
+    """
+    fields.pop("model_file_id", None)
+    fields.pop("model_thumb_file_id", None)
+    if "is_printed" in fields:
+        fields["is_printed"] = 1 if fields["is_printed"] else 0
+        if not fields["is_printed"]:
+            fields.update(print_weight_mg=0, print_material="",
+                          model_file_id=None, model_thumb_file_id=None)
+            return
+    if "print_weight_mg" in fields:
+        weight = int(fields["print_weight_mg"])
+        if weight < 0:
+            raise CatalogError("Вага деталі не може бути від'ємною")
+        if weight > MAX_PRINT_WEIGHT_MG:
+            raise CatalogError("Вага деталі завелика: найбільше 100 кг")
+        fields["print_weight_mg"] = weight
+    if "print_material" in fields:
+        material = " ".join(str(fields["print_material"]).split())
+        if len(material) > MAX_PRINT_MATERIAL:
+            raise CatalogError(f"Назва пластику довша за {MAX_PRINT_MATERIAL} символів")
+        fields["print_material"] = material

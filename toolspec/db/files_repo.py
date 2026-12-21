@@ -68,13 +68,19 @@ class FilesRepo:
         )
 
     def delete_orphans(self) -> int:
-        """Видаляє файли, на які не посилається жодне фото, відео чи позиція
-        номенклатури (фото позиції, v12). Повертає кількість."""
+        """Видаляє файли, на які не посилається жодне фото, відео, позиція
+        номенклатури (фото позиції, v12) чи рядок специфікації (3D-модель і
+        мініатюра, v17). Повертає кількість."""
         orphan_where = (
             " WHERE id NOT IN (SELECT file_id FROM photos WHERE file_id IS NOT NULL)"
             " AND id NOT IN (SELECT file_id FROM videos)"
             " AND id NOT IN (SELECT photo_file_id FROM catalog_parts"
             " WHERE photo_file_id IS NOT NULL)"
+            # v17: 3D-модель друкованої деталі і її мініатюра.
+            " AND id NOT IN (SELECT model_file_id FROM spec_lines"
+            " WHERE model_file_id IS NOT NULL)"
+            " AND id NOT IN (SELECT model_thumb_file_id FROM spec_lines"
+            " WHERE model_thumb_file_id IS NOT NULL)"
         )
         count = int(self.db.query_one("SELECT COUNT(*) AS n FROM files" + orphan_where)["n"])
         if count:
@@ -84,7 +90,8 @@ class FilesRepo:
     # ---- розкладка за каталогами (services/media_layout.py) ----
 
     def item_files(self, item_id: int) -> list[dict]:
-        """Файли в папці (rel_path не порожній), на які посилаються фото чи відео виробу.
+        """Файли в папці (rel_path не порожній), на які посилаються фото, відео
+        чи 3D-моделі (v17) виробу.
 
         Беруться всі ревізії виробу, не лише робоча: старі ревізії лишились у
         базі, і їхні фото теж лежать у папці виробу. Рядки: id, rel_path.
@@ -98,21 +105,29 @@ class FilesRepo:
             " SELECT DISTINCT f.id, f.rel_path FROM files f"
             " JOIN videos v ON v.file_id = f.id"
             " JOIN item_revisions r ON r.id = v.revision_id"
+            " WHERE r.item_id = ? AND f.rel_path <> ''"
+            # v17: 3D-моделі друкованих деталей і їхні мініатюри.
+            " UNION"
+            " SELECT DISTINCT f.id, f.rel_path FROM files f"
+            " JOIN spec_lines s ON f.id = s.model_file_id OR f.id = s.model_thumb_file_id"
+            " JOIN item_revisions r ON r.id = s.revision_id"
             " WHERE r.item_id = ? AND f.rel_path <> ''",
-            (item_id, item_id),
+            (item_id, item_id, item_id),
         )
 
     def is_shared(self, file_id: int, item_id: int) -> bool:
-        """Чи посилається на файл ще щось, крім виробу item_id: інший виріб або
-        позиція номенклатури. Такий файл з місця не рухаємо (дедуплікація sha256)."""
+        """Чи посилається на файл ще щось, крім виробу item_id: інший виріб (фото,
+        відео, 3D-модель рядка) або позиція номенклатури. Такий файл з місця не рухаємо (дедуплікація sha256)."""
         row = self.db.query_one(
             "SELECT"
             " (SELECT COUNT(*) FROM photos p JOIN item_revisions r ON r.id = p.revision_id"
             "  WHERE p.file_id = ? AND r.item_id <> ?)"
             " + (SELECT COUNT(*) FROM videos v JOIN item_revisions r ON r.id = v.revision_id"
             "  WHERE v.file_id = ? AND r.item_id <> ?)"
-            " + (SELECT COUNT(*) FROM catalog_parts WHERE photo_file_id = ?) AS n",
-            (file_id, item_id, file_id, item_id, file_id),
+            " + (SELECT COUNT(*) FROM catalog_parts WHERE photo_file_id = ?)"
+            " + (SELECT COUNT(*) FROM spec_lines s JOIN item_revisions r ON r.id = s.revision_id"
+            "  WHERE (s.model_file_id = ? OR s.model_thumb_file_id = ?) AND r.item_id <> ?) AS n",
+            (file_id, item_id, file_id, item_id, file_id, file_id, file_id, item_id),
         )
         return int(row["n"]) > 0
 

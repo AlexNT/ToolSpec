@@ -32,6 +32,9 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   для бази бухгалтерії; 0, якщо ні (наприклад, власна деталь без закупівлі).
   part_id (v11): позиція номенклатури, з якої взято назву рядка.
   designation з v11 не вводиться, колонка лишилась зі старими значеннями.
+  is_printed, print_weight_mg, print_material, model_file_id,
+  model_thumb_file_id (v17): друкована деталь, її вага, пластик, файл
+  3D-моделі і мініатюра (files.id або NULL).
 - catalog_parts (v11): номенклатура, єдине джерело назв для рядків
   специфікації. status: pending (запропонував конструктор, чекає
   адміністратора) або approved. Назву рядка специфікації сервіс копіює з
@@ -77,7 +80,7 @@ import re
 from .database import POSTGRES, Database, DatabaseError
 from .part_name_keys import fill_part_name_keys
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -196,6 +199,20 @@ _MIGRATIONS = {
     16: [
         "ALTER TABLE catalog_parts ADD COLUMN name_key VARCHAR(400) NOT NULL DEFAULT ''",
         fill_part_name_keys,
+    ],
+    # v17: друкована деталь у рядку специфікації (прохання Oleksii
+    # 21.12.2026): прапорець, вага в міліграмах (ціле число, щоб не було
+    # похибки float; інтерфейс показує грами), пластик і файл 3D-моделі
+    # STL чи STEP з мініатюрою PNG. model_file_id і model_thumb_file_id
+    # посилаються на files.id без REFERENCES, бо в _TABLES spec_lines стоїть
+    # раніше за files (як photo_file_id у v12). Наявні рядки отримують 0 і
+    # порожні значення, тобто «не друкована».
+    17: [
+        "ALTER TABLE spec_lines ADD COLUMN is_printed INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE spec_lines ADD COLUMN print_weight_mg INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE spec_lines ADD COLUMN print_material VARCHAR(100) NOT NULL DEFAULT ''",
+        "ALTER TABLE spec_lines ADD COLUMN model_file_id INTEGER",
+        "ALTER TABLE spec_lines ADD COLUMN model_thumb_file_id INTEGER",
     ],
 }
 
@@ -316,7 +333,12 @@ _TABLES = [
         note TEXT NOT NULL DEFAULT '',
         to_accounting INTEGER NOT NULL DEFAULT 1,
         part_id INTEGER REFERENCES catalog_parts(id),
-        unit_price_usd_e4 INTEGER
+        unit_price_usd_e4 INTEGER,
+        is_printed INTEGER NOT NULL DEFAULT 0,
+        print_weight_mg INTEGER NOT NULL DEFAULT 0,
+        print_material VARCHAR(100) NOT NULL DEFAULT '',
+        model_file_id INTEGER,
+        model_thumb_file_id INTEGER
     )
     """,
     """
