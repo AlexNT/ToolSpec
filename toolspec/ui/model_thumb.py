@@ -9,7 +9,8 @@
 
 Трикутники STL малюються від дальніх до ближніх (алгоритм художника) і
 затінюються за кутом між нормаллю і напрямком світла: 0,3 + 0,7 * |cos|.
-Світло падає згори і трохи спереду (_LIGHT), а не з точки погляду: інакше
+Світло падає згори і трохи спереду (_LIGHT для ізометрії; при повороті
+воно крутиться разом з камерою), а не з точки погляду: інакше
 три видимі грані бруска мали б однаковий кут і злились би. Модуль косинуса, бо в багатьох STL вершини обходяться то за, то проти
 годинникової стрілки, і нормаль «назовні» визначити не можна. Каркас STEP
 малюється лініями зі згладжуванням. Малюємо вдвічі більшим і зменшуємо,
@@ -17,11 +18,20 @@
 
 Кольори тут сталі, не з палітри: мініатюра це картинка-файл, однакова в
 обох темах і у звіті PDF, як фото.
+
+Ракурс і зовнішній вигляд (21.12.2026, прохання Oleksii): ViewSettings
+задає поворот камери (азимут навколо осі Z і кут над горизонтом),
+стиль (затінена, затінена з ребрами, каркас) і колір пластику. За
+замовчуванням це та сама ізометрія з (1, -1, 1) і синій колір, що й
+раніше. Вікно перегляду з поворотом мишею лежить у model_view.py, воно
+малює цим самим render_model, тож збережена мініатюра збігається з тим,
+що людина бачила.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
@@ -34,23 +44,79 @@ THUMB_HEIGHT = 240
 _SUPERSAMPLE = 2
 _MARGIN = 0.06
 
-# Напрямок до глядача і екранні осі ізометрії (див. опис модуля).
-_EYE = (1 / math.sqrt(3), -1 / math.sqrt(3), 1 / math.sqrt(3))
-_RIGHT = (1 / math.sqrt(2), 1 / math.sqrt(2), 0.0)
-_UP = (-1 / math.sqrt(6), 1 / math.sqrt(6), 2 / math.sqrt(6))
+# Ізометрія за замовчуванням: глядач у напрямку (1, -1, 1), тобто азимут
+# -45° від осі X і кут над горизонтом arcsin(1/sqrt(3)) = 35,26°.
+DEFAULT_YAW = -45.0
+DEFAULT_PITCH = math.degrees(math.asin(1 / math.sqrt(3)))
+
+# Стилі показу: код -> підпис у списку.
+STYLE_SHADED = "shaded"
+STYLE_EDGES = "edges"
+STYLE_WIRE = "wire"
+STYLE_LABELS = {STYLE_SHADED: "Затінена", STYLE_EDGES: "Затінена з ребрами",
+                STYLE_WIRE: "Каркас"}
+
+# Кольори пластику для показу: підпис -> колір. Перший за замовчуванням,
+# синювато-сірий, як пластик на рендерах слайсерів.
+COLORS = {
+    "Синій": "#4a7fb5", "Сірий": "#9aa3ab", "Білий": "#e8e8e8", "Чорний": "#3a3a3a",
+    "Червоний": "#c0392b", "Помаранчевий": "#e67e22", "Жовтий": "#e6c229",
+    "Зелений": "#3c9a5f",
+}
+
+
+@dataclass(frozen=True)
+class ViewSettings:
+    """Ракурс і вигляд моделі.
+
+    yaw: азимут глядача в градусах, від осі X проти годинникової стрілки,
+    якщо дивитись згори. pitch: кут глядача над площиною XY у градусах,
+    обмежується до ±90. style: один з STYLE_LABELS. color: «#rrggbb».
+    """
+
+    yaw: float = DEFAULT_YAW
+    pitch: float = DEFAULT_PITCH
+    style: str = STYLE_SHADED
+    color: str = COLORS["Синій"]
+
+    def rotated(self, d_yaw: float, d_pitch: float) -> "ViewSettings":
+        """Новий ракурс після повороту; кут над горизонтом не виходить за ±90°."""
+        pitch = max(-90.0, min(90.0, self.pitch + d_pitch))
+        return ViewSettings((self.yaw + d_yaw) % 360, pitch, self.style, self.color)
+
+    def axes(self):
+        """(вправо, угору, до глядача): одиничні вектори екрана у світових осях.
+
+        До глядача: (cos p cos y, cos p sin y, sin p). Вправо лежить у
+        площині XY перпендикулярно до азимута: (-sin y, cos y, 0). Угору це
+        векторний добуток «до глядача» на «вправо», (-sin p cos y,
+        -sin p sin y, cos p). Для азимута -45° і 35,26° виходять ті самі
+        осі ізометрії, що були сталими до 21.12.2026.
+        """
+        y, p = math.radians(self.yaw), math.radians(self.pitch)
+        eye = (math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), math.sin(p))
+        right = (-math.sin(y), math.cos(y), 0.0)
+        up = (-math.sin(p) * math.cos(y), -math.sin(p) * math.sin(y), math.cos(p))
+        return right, up, eye
+
 
 # Напрямок на джерело світла, одиничний: (0,3; -0,5; 0,8) / 0,99.
 _LIGHT_RAW = (0.3, -0.5, 0.8)
 _LIGHT = tuple(v / math.sqrt(sum(c * c for c in _LIGHT_RAW)) for v in _LIGHT_RAW)
 
+# Те саме світло в осях камери ізометрії за замовчуванням (вправо, угору, до
+# глядача). При повороті світло крутиться разом з камерою: інакше деталь,
+# повернута низом до глядача, була б темною.
+_LIGHT_CAMERA = tuple(sum(a * b for a, b in zip(axis, _LIGHT))
+                      for axis in ViewSettings().axes())
+
 _BACKGROUND = QColor("#ffffff")
-_SURFACE = QColor("#4a7fb5")  # синювато-сірий, як пластик на рендерах слайсерів
 _WIRE = QColor("#2b3a4a")
 
 
-def model_thumbnail_png(data: bytes, suffix: str) -> bytes:
+def model_thumbnail_png(data: bytes, suffix: str, view: ViewSettings | None = None) -> bytes:
     """PNG мініатюри для файлу моделі. ModelError, якщо геометрію не прочитано."""
-    return image_to_png(render_model(load_model(data, suffix)))
+    return image_to_png(render_model(load_model(data, suffix), view=view))
 
 
 def image_to_png(image: QImage) -> bytes:
@@ -61,23 +127,29 @@ def image_to_png(image: QImage) -> bytes:
     return bytes(buffer_data)
 
 
-def _project(x: float, y: float, z: float) -> tuple[float, float, float]:
-    """(екранний x, екранний y угору, глибина: більша ближче до глядача)."""
-    return (x * _RIGHT[0] + y * _RIGHT[1] + z * _RIGHT[2],
-            x * _UP[0] + y * _UP[1] + z * _UP[2],
-            x * _EYE[0] + y * _EYE[1] + z * _EYE[2])
+def render_model(model: Model3D, width: int = THUMB_WIDTH, height: int = THUMB_HEIGHT,
+                 view: ViewSettings | None = None, supersample: int = _SUPERSAMPLE) -> QImage:
+    """Малює модель у картинку width x height з ракурсом і виглядом view.
 
+    supersample: у скільки разів більшою малювати перед зменшенням; вікно
+    перегляду під час повороту мишею ставить 1, щоб встигати.
+    """
+    view = view or ViewSettings()
+    right, up, eye = view.axes()
 
-def render_model(model: Model3D, width: int = THUMB_WIDTH,
-                 height: int = THUMB_HEIGHT) -> QImage:
-    """Малює модель у картинку width x height."""
-    w, h = width * _SUPERSAMPLE, height * _SUPERSAMPLE
+    def project(x: float, y: float, z: float) -> tuple[float, float, float]:
+        # (екранний x, екранний y угору, глибина: більша ближче до глядача)
+        return (x * right[0] + y * right[1] + z * right[2],
+                x * up[0] + y * up[1] + z * up[2],
+                x * eye[0] + y * eye[1] + z * eye[2])
+
+    w, h = width * supersample, height * supersample
     image = QImage(w, h, QImage.Format.Format_RGB32)
     image.fill(_BACKGROUND)
 
     tri = model.triangles
-    projected = [_project(tri[i], tri[i + 1], tri[i + 2]) for i in range(0, len(tri), 3)]
-    lines = [[_project(*p) for p in poly] for poly in model.polylines]
+    projected = [project(tri[i], tri[i + 1], tri[i + 2]) for i in range(0, len(tri), 3)]
+    lines = [[project(*p) for p in poly] for poly in model.polylines]
     points = projected + [p for poly in lines for p in poly]
     if not points:
         return image.scaled(width, height)
@@ -93,25 +165,54 @@ def render_model(model: Model3D, width: int = THUMB_WIDTH,
         # Екранний y у Qt росте вниз, тому знак мінус.
         return QPointF(w / 2 + (p[0] - cx) * scale, h / 2 - (p[1] - cy) * scale)
 
+    surface = QColor(view.color)
     painter = QPainter(image)
     try:
         if projected:
-            _paint_triangles(painter, model, projected, screen)
+            if view.style == STYLE_WIRE:
+                _paint_mesh_edges(painter, projected, screen, surface.darker(160), supersample)
+            else:
+                # Світло з осей камери назад у світові: lr*вправо + lu*угору + le*до глядача.
+                light = tuple(_LIGHT_CAMERA[0] * right[i] + _LIGHT_CAMERA[1] * up[i]
+                              + _LIGHT_CAMERA[2] * eye[i] for i in range(3))
+                _paint_triangles(painter, model, projected, screen, surface,
+                                 view.style == STYLE_EDGES, supersample, light)
         if lines:
+            # Каркас STEP однаковий у всіх стилях: поверхонь у ньому немає.
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            pen = QPen(_WIRE, 1.4 * _SUPERSAMPLE)
+            pen = QPen(_WIRE if view.style != STYLE_WIRE else surface.darker(160),
+                       1.4 * supersample)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             for poly in lines:
                 painter.drawPolyline(QPolygonF([screen(p) for p in poly]))
     finally:
         painter.end()
+    if supersample == 1:
+        return image
     return image.scaled(width, height, Qt.AspectRatioMode.IgnoreAspectRatio,
                         Qt.TransformationMode.SmoothTransformation)
 
 
-def _paint_triangles(painter: QPainter, model: Model3D, projected: list, screen) -> None:
-    """Затінені трикутники від дальніх до ближніх."""
+def _paint_mesh_edges(painter: QPainter, projected: list, screen, color: QColor,
+                      supersample: int) -> None:
+    """Стиль «Каркас» для STL: сторони всіх трикутників тонкими лініями."""
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(color, 0.6 * supersample))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    for n in range(len(projected) // 3):
+        a, b, c = projected[3 * n:3 * n + 3]
+        painter.drawPolygon(QPolygonF([screen(a), screen(b), screen(c)]))
+
+
+def _paint_triangles(painter: QPainter, model: Model3D, projected: list, screen,
+                     surface: QColor, edges: bool, supersample: int,
+                     light: tuple[float, float, float]) -> None:
+    """Затінені трикутники від дальніх до ближніх.
+
+    edges: обводити кожен трикутник темнішою лінією (стиль «Затінена з
+    ребрами»), інакше обведення кольором самої грані, щоб не було швів.
+    """
     tri = model.triangles
     faces = []
     for n in range(len(projected) // 3):
@@ -126,14 +227,15 @@ def _paint_triangles(painter: QPainter, model: Model3D, projected: list, screen)
         length = math.sqrt(nx * nx + ny * ny + nz * nz)
         if length == 0:
             continue  # вироджений трикутник, площі немає
-        cos = abs(nx * _LIGHT[0] + ny * _LIGHT[1] + nz * _LIGHT[2]) / length
+        cos = abs(nx * light[0] + ny * light[1] + nz * light[2]) / length
         faces.append(((a[2] + b[2] + c[2]) / 3, 0.3 + 0.7 * cos, a, b, c))
     faces.sort(key=lambda f: f[0])
     # Без згладжування: швидше, а шви між сусідніми трикутниками закриває
     # обведення тим самим кольором.
+    edge_pen = QPen(surface.darker(220), 0.5 * supersample)
     for _depth, light, a, b, c in faces:
-        color = QColor.fromRgbF(_SURFACE.redF() * light, _SURFACE.greenF() * light,
-                                _SURFACE.blueF() * light)
-        painter.setPen(color)
+        color = QColor.fromRgbF(surface.redF() * light, surface.greenF() * light,
+                                surface.blueF() * light)
+        painter.setPen(edge_pen if edges else color)
         painter.setBrush(color)
         painter.drawPolygon(QPolygonF([screen(a), screen(b), screen(c)]))

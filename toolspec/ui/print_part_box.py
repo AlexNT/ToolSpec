@@ -17,6 +17,14 @@ PartsService.set_model).
 
 Знята галочка ховає поля; після збереження сервіс очищає вагу, пластик і
 посилання на модель (services/print_fields.py).
+
+Перегляд моделі (21.12.2026, прохання Oleksii): замість картинки 160x120
+вікно 400x300 з поворотом мишею, стандартними ракурсами, стилем і
+кольором (model_view.py). Мініатюра малюється в model_change(), тобто
+в момент збереження, з тим ракурсом і виглядом, що стоять у вікні. Для
+вже збереженої моделі файл читається з папки при відкритті форми; якщо
+його повернули чи змінили вигляд, після збереження пишеться нова
+мініатюра (сам файл моделі той самий, однаковий вміст не пишеться вдруге).
 """
 
 from __future__ import annotations
@@ -24,7 +32,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QUrl, Qt
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
     QLabel, QPushButton, QVBoxLayout, QWidget,
@@ -32,13 +40,9 @@ from PySide6.QtWidgets import (
 
 from ..models import MAX_PRINT_WEIGHT_MG, PRINT_MATERIALS, PrintedFields
 from ..services.media_limits import check_model, read_checked
-from ..services.model3d import ModelError
+from ..services.model3d import ModelError, load_model
 from .common import USER_ERRORS, Session, guarded
-from .model_thumb import model_thumbnail_png
-
-# Розмір попереднього перегляду мініатюри в діалозі, половина збереженої 320x240.
-PREVIEW_W = 160
-PREVIEW_H = 120
+from .model_view import ModelViewPanel
 
 MODEL_FILTER = "3D-моделі (*.stl *.step *.stp);;Усі файли (*)"
 
@@ -59,6 +63,10 @@ class PrintPartBox(QWidget):
         self._change: tuple[bytes | None, str, bytes | None] | None = None
         # Звідки взято щойно вибраний файл: «Відкрити» до збереження рядка.
         self._chosen_path: Path | None = None
+        # Збережена модель (вміст, розширення), прочитана для повороту, і чи
+        # змінювали ракурс або вигляд після відкриття форми.
+        self._saved: tuple[bytes, str] | None = None
+        self._view_dirty = False
 
         self.check = QCheckBox("Друкована деталь")
         self.check.setChecked(bool(line and line.is_printed))
@@ -75,10 +83,8 @@ class PrintPartBox(QWidget):
         self.material_combo.setEditText(line.print_material if line else "")
         self.material_combo.lineEdit().setPlaceholderText("Наприклад, PETG")
 
-        self.preview = QLabel()
-        self.preview.setFixedSize(PREVIEW_W, PREVIEW_H)
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setFrameShape(QLabel.Shape.StyledPanel)
+        self.view_panel = ModelViewPanel()
+        self.viewer = self.view_panel.viewer
         self.file_label = QLabel()
         self.file_label.setWordWrap(True)
         self.choose_btn = QPushButton("Вибрати файл...")
@@ -94,7 +100,7 @@ class PrintPartBox(QWidget):
         model_row = QWidget()
         model_layout = QHBoxLayout(model_row)
         model_layout.setContentsMargins(0, 0, 0, 0)
-        model_layout.addWidget(self.preview)
+        model_layout.addWidget(self.view_panel)
         model_layout.addLayout(model_buttons, 1)
 
         self.details = QWidget()
@@ -113,6 +119,7 @@ class PrintPartBox(QWidget):
         self.choose_btn.clicked.connect(self._choose)
         self.remove_btn.clicked.connect(self._remove)
         self.open_btn.clicked.connect(self._open)
+        self.viewer.view_changed.connect(self._on_view_changed)
         self._show_saved_model()
         self._on_toggled(self.check.isChecked())
 
@@ -137,15 +144,12 @@ class PrintPartBox(QWidget):
         self.remove_btn.setEnabled(has)
         self.open_btn.setEnabled(has)
 
+    def _on_view_changed(self) -> None:
+        self._view_dirty = True
+
     def _set_preview(self, png: bytes | None, text: str = "") -> None:
-        pixmap = QPixmap()
-        if png and pixmap.loadFromData(png):
-            self.preview.setPixmap(pixmap.scaled(
-                PREVIEW_W, PREVIEW_H, Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation))
-        else:
-            self.preview.setPixmap(QPixmap())
-            self.preview.setText(text)
+        """Без розібраної моделі: готова мініатюра або текст у вікні перегляду."""
+        self.view_panel.show_static(png, text)
 
     def _show_saved_model(self) -> None:
         """Модель, уже збережена в рядку: ім'я файлу і мініатюра з папки."""
@@ -159,17 +163,38 @@ class PrintPartBox(QWidget):
     def _show_model_of(self, source: PrintedFields, note: str) -> None:
         """Ім'я файлу і мініатюра моделі source (рядка чи позиції) з папки."""
         models = self.session.services.print_models
-        self.file_label.setText(models.model_name(source) + note)
-        self.preview.setToolTip("")
+        name = models.model_name(source)
+        self.file_label.setText(name + note)
+        self.file_label.setToolTip("")
         try:
             png = models.thumb_bytes(source)
         except USER_ERRORS as exc:
             # Диск не синхронізував мініатюру: діалог має відкритись усе одно.
             self._set_preview(None, "Мініатюра недоступна")
-            self.preview.setToolTip(str(exc))
+            self.file_label.setToolTip(str(exc))
         else:
             self._set_preview(png, "Без мініатюри")
+        self._load_saved_model(source, Path(name).suffix)
         self._update_buttons()
+
+    def _load_saved_model(self, source: PrintedFields, suffix: str) -> None:
+        """Читає збережену модель з папки, щоб її можна було повертати.
+
+        Не вдалося (Диск не віддав файл, геометрію не розібрано): лишається
+        збережена мініатюра, форма працює як раніше.
+        """
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            data = self.session.services.print_models.model_bytes(source)
+            model = load_model(data, suffix)
+        except (*USER_ERRORS, ModelError) as exc:
+            self.file_label.setToolTip(str(exc))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._saved = (data, suffix.lower())
+        self.view_panel.set_model(model)
+        self._view_dirty = False
 
     # ---- дії ----
 
@@ -184,7 +209,8 @@ class PrintPartBox(QWidget):
             guarded(self, lambda: self.load_file(Path(path)))
 
     def load_file(self, path: Path) -> None:
-        """Читає модель і малює мініатюру. MediaError, якщо формат чи розмір не той.
+        """Читає модель і показує її у вікні перегляду. MediaError, якщо формат
+        чи розмір не той.
 
         Якщо геометрію не вдалося розібрати, модель усе одно прикріплюється,
         лише без мініатюри, а причина пишеться під полем.
@@ -192,21 +218,25 @@ class PrintPartBox(QWidget):
         data = read_checked(path, check_model)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            thumb = model_thumbnail_png(data, path.suffix)
+            model = load_model(data, path.suffix)
             note = ""
         except ModelError as exc:
-            thumb, note = None, f"Мініатюру не вдалося зробити: {exc}"
+            model, note = None, f"Мініатюру не вдалося зробити: {exc}"
         finally:
             QApplication.restoreOverrideCursor()
-        self._change = (data, path.suffix.lower(), thumb)
+        self._change = (data, path.suffix.lower(), None)
         self._chosen_path = path
         self.file_label.setText(path.name + (f"\n{note}" if note else ""))
-        self._set_preview(thumb, "Без мініатюри")
+        if model is None:
+            self._set_preview(None, "Без мініатюри")
+        else:
+            self.view_panel.set_model(model)
         self._update_buttons()
 
     def _remove(self) -> None:
         self._change = (None, "", None)
         self._chosen_path = None
+        self._saved = None
         self.file_label.setText("Модель буде прибрано після збереження")
         self._set_preview(None, "Немає моделі")
         self._update_buttons()
@@ -234,10 +264,21 @@ class PrintPartBox(QWidget):
         }
 
     def model_change(self) -> tuple[bytes | None, str, bytes | None] | None:
-        """Що зробити з моделлю після збереження рядка; None: нічого.
+        """Що зробити з моделлю після збереження; None: нічого.
 
-        Без галочки нічого: сервіс сам від'єднує модель від недрукованого рядка.
+        (вміст, розширення, PNG або None): поставити модель з мініатюрою,
+        намальованою зараз з ракурсом і виглядом вікна перегляду. (None, "",
+        None): прибрати. Збережену модель, яку лише повернули, повертає
+        знову з новою мініатюрою. Без галочки нічого: сервіс сам від'єднує
+        модель від недрукованої деталі.
         """
         if not self.check.isChecked():
             return None
-        return self._change
+        if self._change is not None:
+            data, suffix, _thumb = self._change
+            if data is None:
+                return self._change
+            return (data, suffix, self.viewer.thumbnail_png())
+        if self._saved is not None and self._view_dirty:
+            return (*self._saved, self.viewer.thumbnail_png())
+        return None

@@ -1,0 +1,241 @@
+"""Перегляд 3D-моделі з поворотом мишею (21.12.2026, прохання Oleksii).
+
+Стоїть у блоці «Друкована деталь» форми позиції номенклатури
+(print_part_box.py) замість маленької картинки 160x120. ModelViewer
+малює модель тим самим render_model з model_thumb.py, що й збережену
+мініатюру, тому мініатюра після збереження показує той ракурс і вигляд,
+які людина вибрала тут.
+
+Керування: перетягування лівою кнопкою крутить модель (0,5° на піксель),
+кнопки «Ізометрія», «Спереду», «Збоку», «Зверху» ставлять стандартні
+ракурси, списки «Вигляд» і «Колір» міняють стиль показу й колір пластику.
+
+Малювання в Python повільне на великих сітках, тому під час повороту
+малюється проріджена копія (не більше FAST_TRIANGLES трикутників) без
+згладжування, а повна модель лише після того, як кнопку миші відпустили.
+Готова картинка кешується, поки не змінились ракурс чи розмір.
+
+Без розібраної моделі (файл не розібрано, Диск не віддав модель) віджет
+показує готову PNG або текст.
+"""
+
+from __future__ import annotations
+
+from array import array
+
+from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QImage, QPainter, QPixmap
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+
+from ..services.model3d import Model3D
+from .model_thumb import (
+    COLORS, DEFAULT_PITCH, DEFAULT_YAW, STYLE_LABELS, ViewSettings, image_to_png, render_model,
+)
+
+# Розмір вікна перегляду, 4:3 як мініатюра 320x240, але більше.
+VIEW_W = 400
+VIEW_H = 300
+
+# Скільки трикутників малювати під час повороту мишею. Заміряно 21.12.2026
+# на Ganymede: 20 тис. малюються за 0,35 с (поворот смикається), 8 тис.
+# приблизно за 0,15 с. Повна сітка 100 тис. після відпускання миші 2,4 с.
+FAST_TRIANGLES = 8_000
+
+# Градусів повороту на піксель руху миші.
+DEGREES_PER_PIXEL = 0.5
+
+# Стандартні ракурси: підпис -> (азимут, кут над горизонтом).
+# «Спереду» дивиться з боку -Y, як у слайсерах; «Збоку» з боку +X.
+STANDARD_VIEWS = {
+    "Ізометрія": (DEFAULT_YAW, DEFAULT_PITCH),
+    "Спереду": (-90.0, 0.0),
+    "Збоку": (0.0, 0.0),
+    "Зверху": (-90.0, 90.0),
+}
+
+
+def thin_model(model: Model3D, limit: int = FAST_TRIANGLES) -> Model3D:
+    """Копія моделі з кожним k-м трикутником, щоб їх було не більше limit."""
+    count = model.triangle_count
+    if count <= limit:
+        return model
+    step = -(-count // limit)  # ділення з округленням угору
+    thin = array("f")
+    for n in range(0, count, step):
+        thin.extend(model.triangles[9 * n:9 * n + 9])
+    return Model3D(triangles=thin, polylines=model.polylines)
+
+
+class ModelViewer(QWidget):
+    """Полотно з моделлю. view_changed: після повороту (миша відпущена) чи
+    зміни вигляду, щоб власник знав, що мініатюру треба перемалювати."""
+
+    view_changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(VIEW_W, VIEW_H)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.model: Model3D | None = None
+        self._fast: Model3D | None = None
+        self.view = ViewSettings()
+        self._image: QImage | None = None
+        self._static: QPixmap | None = None
+        self._text = "Немає моделі"
+        self._drag_from: QPoint | None = None
+        self._dragging = False
+
+    # ---- що показувати ----
+
+    def set_model(self, model: Model3D | None) -> None:
+        """Розібрана модель для повороту; None повертає до картинки чи тексту."""
+        self.model = None if model is None or model.is_empty() else model
+        self._fast = thin_model(self.model) if self.model else None
+        self._image = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor if self.model
+                       else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def show_static(self, png: bytes | None, text: str = "") -> None:
+        """Без моделі: готова PNG (збережена мініатюра) або текст."""
+        self.set_model(None)
+        pixmap = QPixmap()
+        self._static = pixmap if png and pixmap.loadFromData(png) else None
+        self._text = text
+        self.update()
+
+    def set_view(self, view: ViewSettings) -> None:
+        if view != self.view:
+            self.view = view
+            self._image = None
+            self.update()
+            self.view_changed.emit()
+
+    def thumbnail_png(self) -> bytes | None:
+        """Мініатюра 320x240 з поточним ракурсом і виглядом; None без моделі."""
+        if self.model is None:
+            return None
+        return image_to_png(render_model(self.model, view=self.view))
+
+    # ---- малювання ----
+
+    def _render(self) -> QImage:
+        if self._image is None:
+            if self._dragging:
+                self._image = render_model(self._fast, VIEW_W, VIEW_H, self.view, supersample=1)
+            else:
+                self._image = render_model(self.model, VIEW_W, VIEW_H, self.view)
+        return self._image
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        try:
+            if self.model is not None:
+                painter.drawImage(0, 0, self._render())
+            elif self._static is not None:
+                scaled = self._static.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                             Qt.TransformationMode.SmoothTransformation)
+                painter.drawPixmap((self.width() - scaled.width()) // 2,
+                                   (self.height() - scaled.height()) // 2, scaled)
+            else:
+                # Колір тексту з палітри, щоб напис було видно в обох темах.
+                painter.setPen(self.palette().windowText().color())
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._text)
+            painter.setPen(self.palette().mid().color())
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        finally:
+            painter.end()
+
+    # ---- миша ----
+
+    def mousePressEvent(self, event) -> None:
+        if self.model is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._drag_from = event.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_from is None:
+            return
+        pos = event.position().toPoint()
+        delta = pos - self._drag_from
+        self._drag_from = pos
+        self.drag_by(delta.x(), delta.y(), final=False)
+
+    def mouseReleaseEvent(self, _event) -> None:
+        if self._drag_from is None:
+            return
+        self._drag_from = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.drag_by(0, 0, final=True)
+
+    def drag_by(self, dx: int, dy: int, final: bool) -> None:
+        """Поворот на рух миші (dx, dy) у пікселях. Окремо, щоб тести могли
+        крутити без справжньої миші. final: кнопку відпущено, малюємо повну
+        модель і повідомляємо власника.
+
+        Рух праворуч крутить модель праворуч (камера йде ліворуч, азимут
+        зменшується), рух униз показує модель більше згори.
+        """
+        self._dragging = not final
+        self.view = self.view.rotated(-dx * DEGREES_PER_PIXEL, dy * DEGREES_PER_PIXEL)
+        self._image = None
+        self.update()
+        if final:
+            self.view_changed.emit()
+
+
+class ModelViewPanel(QWidget):
+    """ModelViewer з кнопками стандартних ракурсів і списками вигляду й кольору."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.viewer = ModelViewer()
+        self.style_combo = QComboBox()
+        for code, label in STYLE_LABELS.items():
+            self.style_combo.addItem(label, code)
+        self.color_combo = QComboBox()
+        for label, color in COLORS.items():
+            self.color_combo.addItem(label, color)
+        self.view_buttons: dict[str, QPushButton] = {}
+        views = QHBoxLayout()
+        views.setContentsMargins(0, 0, 0, 0)
+        for label, (yaw, pitch) in STANDARD_VIEWS.items():
+            btn = QPushButton(label)
+            btn.clicked.connect(lambda _c=False, y=yaw, p=pitch: self._set_angles(y, p))
+            self.view_buttons[label] = btn
+            views.addWidget(btn)
+        looks = QHBoxLayout()
+        looks.setContentsMargins(0, 0, 0, 0)
+        looks.addWidget(self.style_combo, 1)
+        looks.addWidget(self.color_combo, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.viewer)
+        layout.addLayout(views)
+        layout.addLayout(looks)
+        self.style_combo.currentIndexChanged.connect(self._apply_look)
+        self.color_combo.currentIndexChanged.connect(self._apply_look)
+        self.viewer.setToolTip("Потягніть мишею, щоб повернути модель")
+        self.set_controls_enabled(False)
+
+    def set_controls_enabled(self, enabled: bool) -> None:
+        """Кнопки ракурсів і списки мають сенс лише для розібраної моделі."""
+        for widget in (*self.view_buttons.values(), self.style_combo, self.color_combo):
+            widget.setEnabled(enabled)
+
+    def set_model(self, model: Model3D | None) -> None:
+        self.viewer.set_model(model)
+        self.set_controls_enabled(self.viewer.model is not None)
+
+    def show_static(self, png: bytes | None, text: str = "") -> None:
+        self.viewer.show_static(png, text)
+        self.set_controls_enabled(False)
+
+    def _set_angles(self, yaw: float, pitch: float) -> None:
+        v = self.viewer.view
+        self.viewer.set_view(ViewSettings(yaw, pitch, v.style, v.color))
+
+    def _apply_look(self, *_args) -> None:
+        v = self.viewer.view
+        self.viewer.set_view(ViewSettings(v.yaw, v.pitch, self.style_combo.currentData(),
+                                          self.color_combo.currentData()))
