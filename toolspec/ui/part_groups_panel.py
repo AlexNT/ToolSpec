@@ -6,6 +6,9 @@
 
 Кнопки керування групами бачить лише адміністратор; права однаково
 перевіряє сервіс (part_group_service.py), тут лише інтерфейс.
+
+Ту саму панель без кнопок (manage=False) використовує вікно вибору
+позиції для рядка специфікації (part_picker.py): там групи лише фільтр.
 """
 
 from __future__ import annotations
@@ -33,7 +36,8 @@ class PartGroupsPanel(QWidget):
 
     group_selected = Signal(object)
 
-    def __init__(self, session: Session, parent=None):
+    def __init__(self, session: Session, parent=None, manage: bool = True):
+        """manage=False: без кнопок керування групами навіть в адміністратора."""
         super().__init__(parent)
         self.session = session
         self.tree = QTreeWidget()
@@ -46,7 +50,7 @@ class PartGroupsPanel(QWidget):
         self.delete_btn = QPushButton("Видалити")
         self.delete_btn.setToolTip("Видалити можна лише порожню групу: без підгруп і позицій")
         buttons = QGridLayout()
-        admin = can_moderate_parts(session.user)
+        admin = manage and can_moderate_parts(session.user)
         for index, btn in enumerate((self.new_btn, self.sub_btn, self.rename_btn,
                                      self.delete_btn)):
             btn.setVisible(admin)

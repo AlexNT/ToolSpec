@@ -25,6 +25,11 @@ part_photo.py.
 «КТ» (внутрішній номер, ним теж шукають у вікні каталогу) і той самий
 блок «Друкована деталь», що в рядку специфікації (print_part_box.py).
 Модель записується після збереження позиції (_apply_model), як і фото.
+
+Подвійний клік по колонці «Фото» або по фото праворуч (21.12.2026)
+збільшує фото, а для друкованої деталі показує велику 3D-модель
+(zoom_view.py). Це для всіх ролей; подвійний клік по іншим колонкам, як і
+раніше, відкриває правку в адміністратора.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from .dialogs import _FormDialog
 from .part_groups_panel import PartGroupsPanel
 from .part_photo import PartPhotoBox, make_preview_label, show_photo
 from .print_part_box import PrintPartBox
+from .zoom_view import on_double_click, open_zoom
 
 
 class PartEditDialog(_FormDialog):
@@ -206,6 +212,7 @@ def copy_part(session: Session, parent, source: CatalogPart,
 
 # «КТ» і «Друк» (v18) в кінці, щоб не зсувати колонки, на які спираються тести.
 _HEADERS = ["Назва", "Група", "Фото", "Стан", "Вніс", "КТ", "Друк"]
+_PHOTO_COL = _HEADERS.index("Фото")
 
 
 class PartsDialog(QDialog):
@@ -280,8 +287,8 @@ class PartsDialog(QDialog):
         self.approve_btn.clicked.connect(self._approve)
         self.delete_btn.clicked.connect(self._delete)
         close_btn.clicked.connect(self.accept)
-        if self.moderator:
-            self.table.doubleClicked.connect(self._edit)
+        self.table.doubleClicked.connect(self._on_double_click)
+        on_double_click(self.preview, self.zoom_selected)
         if session.can_edit:
             self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.table.customContextMenuRequested.connect(self._context_menu)
@@ -366,6 +373,21 @@ class PartsDialog(QDialog):
                             self.groups_panel.current_group_id())
         if part is not None:
             self._fill(part.id)
+
+    def _on_double_click(self, index) -> None:
+        """По колонці «Фото» збільшення, по решті правка (лише адміністратор)."""
+        if index.column() == _PHOTO_COL and self.zoom_selected() is not None:
+            return
+        if self.moderator:
+            self._edit()
+
+    def zoom_selected(self):
+        """Збільшене фото або 3D-модель вибраної позиції; вікно або None."""
+        part = self._current()
+        if part is None:
+            return None
+        return open_zoom(self.session, self, part.name,
+                         part.photo_file_id or part.model_thumb_file_id, part)
 
     def _edit(self, *_args) -> None:
         part = self._current()

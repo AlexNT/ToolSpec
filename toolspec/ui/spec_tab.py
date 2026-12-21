@@ -27,6 +27,8 @@
 Колонка «Фото» (18.12.2026, прохання Oleksii) показує мініатюру 48x36:
 фото позиції номенклатури, а без нього перше фото рядка. Читання й кеш у
 spec_thumbs.py; без фото чи з недоступним файлом клітинка порожня.
+Подвійний клік по мініатюрі (21.12.2026) збільшує її, а для друкованої
+деталі з моделлю показує велику 3D-модель з поворотом (zoom_view.py).
 
 Друковані деталі (v17, 21.12.2026, прохання Oleksii): колонка «Друк» з
 пластиком і вагою («PETG, 12,5 г») показується, лише якщо у виробі є такі
@@ -56,6 +58,7 @@ from .report_export import export_spec_report
 from .spec_clipboard import SpecCopyActions
 from .spec_line_dialog import SpecLineDialog
 from .spec_thumbs import THUMB_H, THUMB_W, SpecThumbs
+from .zoom_view import open_zoom
 
 _HEADERS = ["№", "Фото", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
             "Ціна, $", "Бухг.", "Друк", "Посилання", "Примітка"]
@@ -223,14 +226,37 @@ class SpecTab(QWidget):
             QDesktopServices.openUrl(QUrl(url))
 
     def _on_double_click(self, row: int, col: int) -> None:
-        """Подвійний клік відкриває правку рядка, крім клітинки з посиланням.
+        """Подвійний клік відкриває правку рядка, крім клітинки з посиланням
+        і мініатюри.
 
         По посиланню перший клік уже відкрив браузер (_on_click), тож тут
-        нічого не робимо, щоб не відкривати правку поверх браузера.
+        нічого не робимо, щоб не відкривати правку поверх браузера. По
+        мініатюрі (21.12.2026) відкривається збільшений перегляд, а якщо
+        показати нічого, то правка, як раніше.
         """
         if col == _URL_COL and self.url_at(row):
             return
+        if col == _PHOTO_COL and self.zoom_row(row) is not None:
+            return
         self._edit()
+
+    def zoom_row(self, row: int):
+        """Збільшене фото рядка або велика 3D-модель друкованої деталі
+        (zoom_view.py). Повертає вікно або None, якщо показати нічого."""
+        cell = self.table.item(row, 0)
+        if cell is None:
+            return None
+        line = self.session.services.repos.spec.get_line(cell.data(Qt.ItemDataRole.UserRole))
+        if line is None:
+            return None
+        file_id = self.thumbs.file_ids(self.revision_id, [line]).get(line.id)
+        source = line if line.model_file_id is not None else None
+        if source is None and line.part_id is not None:
+            # Рядок, збережений до того, як позиції дали модель: беремо її з позиції.
+            part = self.session.services.repos.parts.get(line.part_id)
+            if part is not None and part.model_file_id is not None:
+                source = part
+        return open_zoom(self.session, self, line.name, file_id, source)
 
     def _on_cell_entered(self, row: int, col: int) -> None:
         """Рука над посиланням, звичайна стрілка над рештою клітинок."""

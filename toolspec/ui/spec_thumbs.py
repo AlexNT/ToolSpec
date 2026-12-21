@@ -21,7 +21,7 @@ import logging
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
 
-from ..models import SpecLine
+from ..models import CatalogPart, SpecLine
 from .common import USER_ERRORS
 
 log = logging.getLogger(__name__)
@@ -43,6 +43,19 @@ class SpecThumbs:
 
     def for_lines(self, revision_id: int, lines: list[SpecLine]) -> dict[int, QPixmap]:
         """Мініатюри за id рядка; рядків без фото в результаті немає."""
+        result = {}
+        for line_id, file_id in self.file_ids(revision_id, lines).items():
+            pixmap = self._thumb(file_id)
+            if pixmap is not None:
+                result[line_id] = pixmap
+        return result
+
+    def file_ids(self, revision_id: int, lines: list[SpecLine]) -> dict[int, int]:
+        """files.id картинки для кожного рядка (id рядка -> id файлу).
+
+        Те саме правило, що й для мініатюр: фото позиції, перше фото рядка,
+        мініатюра 3D-моделі. Окремо, щоб збільшений перегляд (zoom_view.py)
+        показував той самий файл, що стоїть у клітинці."""
         if not lines:
             return {}
         parts = {p.id: p for p in self.services.parts.list_all()}
@@ -60,10 +73,16 @@ class SpecThumbs:
             if not file_id:
                 # v17: мініатюра 3D-моделі друкованої деталі, якщо фото немає.
                 file_id = line.model_thumb_file_id
-            pixmap = self._thumb(file_id) if file_id else None
-            if pixmap is not None:
-                result[line.id] = pixmap
+            if file_id:
+                result[line.id] = file_id
         return result
+
+    def for_part(self, part: CatalogPart) -> QPixmap | None:
+        """Мініатюра позиції номенклатури: її фото, а без нього мініатюра
+        3D-моделі (v18). None, якщо немає ні того, ні іншого або файл
+        недоступний. Потрібна вікну вибору позиції (part_picker.py)."""
+        file_id = part.photo_file_id or part.model_thumb_file_id
+        return self._thumb(file_id) if file_id else None
 
     def _thumb(self, file_id: int) -> QPixmap | None:
         if file_id not in self._cache:

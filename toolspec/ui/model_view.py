@@ -17,6 +17,11 @@
 
 Без розібраної моделі (файл не розібрано, Диск не віддав модель) віджет
 показує готову PNG або текст.
+
+Збільшений перегляд (21.12.2026, прохання Oleksii: подвійний клік по
+мініатюрі друкованої деталі показує модель більшою) бере ту саму панель
+з resizable=True (zoom_view.py): полотно тягнеться разом з вікном, а
+картинка перемальовується під новий розмір.
 """
 
 from __future__ import annotations
@@ -25,7 +30,9 @@ from array import array
 
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+)
 
 from ..services.model3d import Model3D
 from .model_thumb import (
@@ -40,6 +47,12 @@ VIEW_H = 300
 # на Ganymede: 20 тис. малюються за 0,35 с (поворот смикається), 8 тис.
 # приблизно за 0,15 с. Повна сітка 100 тис. після відпускання миші 2,4 с.
 FAST_TRIANGLES = 8_000
+
+# Понад цю площу (у пікселях) повна модель малюється без supersample:
+# у збільшеному вікні 1200x900 подвійне згладжування означало б картинку
+# 2400x1800, і поворот великої сітки чекав би кілька секунд. На такому
+# розмірі зубці країв і без нього майже не видно.
+SUPERSAMPLE_MAX_AREA = 2 * VIEW_W * VIEW_H
 
 # Градусів повороту на піксель руху миші.
 DEGREES_PER_PIXEL = 0.5
@@ -72,9 +85,15 @@ class ModelViewer(QWidget):
 
     view_changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, resizable: bool = False):
+        """resizable: полотно не менше VIEW_W x VIEW_H і тягнеться з вікном
+        (збільшений перегляд); інакше сталий розмір, як у формі позиції."""
         super().__init__(parent)
-        self.setFixedSize(VIEW_W, VIEW_H)
+        if resizable:
+            self.setMinimumSize(VIEW_W, VIEW_H)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        else:
+            self.setFixedSize(VIEW_W, VIEW_H)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.model: Model3D | None = None
         self._fast: Model3D | None = None
@@ -120,11 +139,16 @@ class ModelViewer(QWidget):
     # ---- малювання ----
 
     def _render(self) -> QImage:
+        width, height = self.width(), self.height()
+        if self._image is not None and self._image.size() != self.size():
+            self._image = None  # вікно змінило розмір: малюємо наново
         if self._image is None:
             if self._dragging:
-                self._image = render_model(self._fast, VIEW_W, VIEW_H, self.view, supersample=1)
+                self._image = render_model(self._fast, width, height, self.view, supersample=1)
+            elif width * height > SUPERSAMPLE_MAX_AREA:
+                self._image = render_model(self.model, width, height, self.view, supersample=1)
             else:
-                self._image = render_model(self.model, VIEW_W, VIEW_H, self.view)
+                self._image = render_model(self.model, width, height, self.view)
         return self._image
 
     def paintEvent(self, _event) -> None:
@@ -187,9 +211,9 @@ class ModelViewer(QWidget):
 class ModelViewPanel(QWidget):
     """ModelViewer з кнопками стандартних ракурсів і списками вигляду й кольору."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, resizable: bool = False):
         super().__init__(parent)
-        self.viewer = ModelViewer()
+        self.viewer = ModelViewer(resizable=resizable)
         self.style_combo = QComboBox()
         for code, label in STYLE_LABELS.items():
             self.style_combo.addItem(label, code)
@@ -210,7 +234,7 @@ class ModelViewPanel(QWidget):
         looks.addWidget(self.color_combo, 1)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.viewer)
+        layout.addWidget(self.viewer, 1)
         layout.addLayout(views)
         layout.addLayout(looks)
         self.style_combo.currentIndexChanged.connect(self._apply_look)

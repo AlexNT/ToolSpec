@@ -25,6 +25,11 @@ line_type, тож у старих рядках тип лишається як б
 рядок з гривневою ціною відкривається в грн; якщо ціну не змінювати, вона
 так і лишається гривневою (без курсу теж можна зберегти інші поля).
 
+Кнопка «Каталог...» поруч з назвою (21.12.2026, прохання Oleksii)
+відкриває вікно вибору з деревом груп, пошуком і мініатюрами
+(part_picker.py). Автодоповнення в самому полі лишилось для тих, хто
+знає назву.
+
 Блоку «Друкована деталь» у цьому діалозі немає з 21.12.2026 (прохання
 Oleksii): друк задається лише в позиції номенклатури, а рядок бере його
 з позиції під час збереження (SpecService._validate_line).
@@ -46,6 +51,7 @@ from ..services.permissions import can_moderate_parts
 from ..services.spec_service import NO_RATE_MESSAGE
 from .common import Session
 from .dialogs import _FormDialog
+from . import part_picker
 from .parts_dialog import propose_part
 
 # Позначка пункту зі старою назвою, якої немає в каталозі.
@@ -76,10 +82,13 @@ class SpecLineDialog(_FormDialog):
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.propose_btn = QPushButton(
             "Додати в каталог..." if can_moderate_parts(session.user) else "Запропонувати нову...")
+        self.pick_btn = QPushButton("Каталог...")
+        self.pick_btn.setToolTip("Вибрати позицію в номенклатурі за групами, з фото")
         name_row = QWidget()
         name_layout = QHBoxLayout(name_row)
         name_layout.setContentsMargins(0, 0, 0, 0)
         name_layout.addWidget(self.name_combo, 1)
+        name_layout.addWidget(self.pick_btn)
         name_layout.addWidget(self.propose_btn)
 
         self.quantity_spin = QDoubleSpinBox()
@@ -143,6 +152,7 @@ class SpecLineDialog(_FormDialog):
         self._load_parts(line.part_id if line else None)
         self.name_combo.currentIndexChanged.connect(self._on_part_chosen)
         self.propose_btn.clicked.connect(self._propose)
+        self.pick_btn.clicked.connect(self._pick)
         self.price_edit.textChanged.connect(self._update_price_hint)
         self.currency_combo.currentIndexChanged.connect(self._update_price_hint)
         self._update_price_hint()
@@ -189,6 +199,28 @@ class SpecLineDialog(_FormDialog):
             self.price_edit.setText(format_money(part.unit_price_cents))
         if part.url:
             self.url_edit.setText(part.url)
+
+    def _pick(self) -> None:
+        """Вибір позиції у вікні з деревом груп (part_picker.py)."""
+        current = self.name_combo.currentData()
+        part = part_picker.pick_part(self.session, self, current)
+        if part is not None:
+            self.select_part(part.id)
+
+    def select_part(self, part_id: int) -> None:
+        """Ставить у поле назви позицію part_id і підставляє її значення.
+
+        Якщо позиції немає в списку (її схвалили вже після відкриття
+        діалогу), список перечитується."""
+        index = self.name_combo.findData(part_id)
+        if index < 0:
+            self._load_parts(part_id)
+            index = self.name_combo.findData(part_id)
+        if index == self.name_combo.currentIndex():
+            # Той самий пункт сигналу не дасть, а значення позиції все одно потрібні.
+            self._on_part_chosen(index)
+        else:
+            self.name_combo.setCurrentIndex(index)
 
     def _propose(self) -> None:
         typed = self.name_combo.currentText()
