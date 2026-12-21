@@ -51,8 +51,10 @@ PRINT_MATERIALS = ("PLA", "PETG", "ABS", "ASA", "TPU", "PA (нейлон)", "PC"
 # Найбільша вага друкованої деталі, 100 кг у міліграмах: захист від
 # помилкового введення, реальні деталі важать грами чи сотні грамів.
 MAX_PRINT_WEIGHT_MG = 100_000_000
-# Найдовша назва пластику, як VARCHAR(100) у spec_lines.print_material.
+# Найдовша назва пластику, як VARCHAR(100) у spec_lines і catalog_parts (print_material).
 MAX_PRINT_MATERIAL = 100
+# Найдовший «КТ» позиції номенклатури, як VARCHAR(60) у catalog_parts.kt (v18).
+MAX_PART_KT = 60
 
 # Стан позиції номенклатури (таблиця catalog_parts, v11).
 # Конструктор пропонує позицію (pending), адміністратор схвалює (approved);
@@ -184,8 +186,25 @@ class Component:
     child_rev_number: int = 0
 
 
+class PrintedFields:
+    """Спільне для рядка специфікації (v17) і позиції номенклатури (v18):
+    обидва мають поля is_printed, print_weight_mg, print_material,
+    model_file_id і model_thumb_file_id. Клас не dataclass, лише дає
+    властивість, тому порядок полів у нащадках не змінюється."""
+
+    @property
+    def print_summary(self) -> str:
+        """Коротко про друк для таблиці: «PETG, 12,5 г». Порожньо, якщо деталь не друкована."""
+        if not self.is_printed:
+            return ""
+        parts = [self.print_material] if self.print_material else []
+        if self.print_weight_mg:
+            parts.append(f"{format_weight(self.print_weight_mg)} г")
+        return ", ".join(parts) or "так"
+
+
 @dataclass
-class SpecLine:
+class SpecLine(PrintedFields):
     id: int
     revision_id: int
     position: int
@@ -211,16 +230,6 @@ class SpecLine:
     print_material: str = ""
     model_file_id: int | None = None
     model_thumb_file_id: int | None = None
-
-    @property
-    def print_summary(self) -> str:
-        """Коротко про друк для таблиці: «PETG, 12,5 г». Порожньо, якщо деталь не друкована."""
-        if not self.is_printed:
-            return ""
-        parts = [self.print_material] if self.print_material else []
-        if self.print_weight_mg:
-            parts.append(f"{format_weight(self.print_weight_mg)} г")
-        return ", ".join(parts) or "так"
 
     @property
     def is_usd(self) -> bool:
@@ -262,7 +271,7 @@ class SpecLine:
 
 
 @dataclass
-class CatalogPart:
+class CatalogPart(PrintedFields):
     """Позиція номенклатури: звідси береться назва рядка специфікації.
 
     Тип, одиниця, ціна і посилання тут типові: при виборі позиції вони
@@ -283,6 +292,14 @@ class CatalogPart:
     proposer_login: str = ""         # лише для показу (JOIN з users)
     photo_file_id: int | None = None  # фото позиції (files.id), v12
     group_id: int | None = None       # група номенклатури (part_groups.id), v13; None: без групи
+    # Друкована деталь (v18, 21.12.2026), ті самі поля, що в рядку
+    # специфікації (v17): вага в міліграмах, пластик, модель і мініатюра як files.id.
+    is_printed: bool = False
+    print_weight_mg: int = 0
+    print_material: str = ""
+    model_file_id: int | None = None
+    model_thumb_file_id: int | None = None
+    kt: str = ""  # «КТ», внутрішній номер позиції (v18), вільний текст
 
     @property
     def is_pending(self) -> bool:

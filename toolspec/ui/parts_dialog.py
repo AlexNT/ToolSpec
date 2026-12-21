@@ -20,6 +20,11 @@ part_photo.py.
 таблиці відкривають форму нової позиції з назвою «<назва> (копія)», групою
 і фото вибраної. Запис через PartsService.copy, права ті самі, що в
 «Додати»/«Запропонувати».
+
+КТ і друкована деталь (v18, 21.12.2026, прохання Oleksii): у формі поле
+«КТ» (внутрішній номер, ним теж шукають у вікні каталогу) і той самий
+блок «Друкована деталь», що в рядку специфікації (print_part_box.py).
+Модель записується після збереження позиції (_apply_model), як і фото.
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ from .common import USER_ERRORS, Session, confirm, guarded
 from .dialogs import _FormDialog
 from .part_groups_panel import PartGroupsPanel
 from .part_photo import PartPhotoBox, make_preview_label, show_photo
+from .print_part_box import PrintPartBox
 
 
 class PartEditDialog(_FormDialog):
@@ -55,9 +61,15 @@ class PartEditDialog(_FormDialog):
 
     def __init__(self, part: CatalogPart | None = None, name: str = "", photo: bytes = b"",
                  parent=None, groups: list[tuple[int, str]] | None = None,
-                 group_id: int | None = None):
+                 group_id: int | None = None, session: Session | None = None,
+                 print_source: CatalogPart | None = None):
+        """session: потрібна блоку «Друкована деталь» (читання моделі з папки);
+        без неї (старі тести) блоку немає. print_source: позиція, чиї поля
+        друку показати, якщо це не part (копія показує поля джерела)."""
         super().__init__("Позиція номенклатури", parent)
         self.name_edit = QLineEdit(part.name if part else name)
+        self.kt_edit = QLineEdit(part.kt if part else "")
+        self.kt_edit.setPlaceholderText("Внутрішній номер")
         # Перший пункт «(без групи)» з даними None, далі групи шляхом «Група / Підгрупа».
         self.group_combo = QComboBox()
         self.group_combo.addItem("(без групи)", None)
@@ -70,11 +82,24 @@ class PartEditDialog(_FormDialog):
         self.photo_label = self.photo_box.label
         self.clear_btn = self.photo_box.clear_btn
         self.form.addRow("Назва", self.name_edit)
+        self.form.addRow("КТ", self.kt_edit)
         self.form.addRow("Група", self.group_combo)
         self.form.addRow("Фото", self.photo_box)
+        self.print_box: PrintPartBox | None = None
+        if session is not None:
+            self.print_box = PrintPartBox(session, print_source or part)
+            self.form.addRow("Друк", self.print_box)
 
     def values(self) -> dict:
-        return {"name": self.name_edit.text(), "group_id": self.group_combo.currentData()}
+        values = {"name": self.name_edit.text(), "kt": self.kt_edit.text(),
+                  "group_id": self.group_combo.currentData()}
+        if self.print_box is not None:
+            values.update(self.print_box.values())
+        return values
+
+    def model_change(self):
+        """Зміна 3D-моделі для PartsService.set_model або None (див. PrintPartBox)."""
+        return self.print_box.model_change() if self.print_box is not None else None
 
     def photo_change(self) -> tuple[bytes | None, str] | None:
         """None: фото не змінювали. (None, ""): прибрати. (байти, ".png"): нове."""
@@ -101,6 +126,21 @@ def _apply_photo(session: Session, parent, part_id: int, dialog: PartEditDialog)
     return ok
 
 
+def _apply_model(session: Session, parent, part_id: int, dialog: PartEditDialog) -> bool:
+    """Записує зміну 3D-моделі з форми (v18). False, якщо сервіс відмовив.
+
+    Як і фото, окремим кроком після збереження позиції: при помилці Диска
+    позиція лишається, а людина бачить причину.
+    """
+    change = dialog.model_change()
+    if change is None:
+        return True
+    data, suffix, thumb = change
+    ok, _ = guarded(parent, lambda: session.services.parts.set_model(
+        session.user, part_id, data, suffix, thumb))
+    return ok
+
+
 def propose_part(session: Session, parent, name: str = "",
                  group_id: int | None = None) -> CatalogPart | None:
     """Форма нової позиції і запис через сервіс. Спільна для вікна каталогу і
@@ -113,7 +153,8 @@ def propose_part(session: Session, parent, name: str = "",
     бачить чому.
     """
     dialog = PartEditDialog(name=name, parent=parent,
-                            groups=session.services.part_groups.choices(), group_id=group_id)
+                            groups=session.services.part_groups.choices(), group_id=group_id,
+                            session=session)
     if not dialog.exec():
         return None
     ok, part = guarded(parent, lambda: session.services.parts.propose(
@@ -128,6 +169,7 @@ def _after_create(session: Session, parent, part: CatalogPart,
     """Спільний кінець створення і копіювання: фото з форми і пояснення
     конструкторові, що позиція чекає схвалення."""
     _apply_photo(session, parent, part.id, dialog)
+    _apply_model(session, parent, part.id, dialog)
     if part.is_pending:
         QMessageBox.information(
             parent, "ToolSpec",
@@ -150,7 +192,7 @@ def copy_part(session: Session, parent, source: CatalogPart,
     parts = session.services.parts
     dialog = PartEditDialog(name=parts.copy_name(source.id), photo=photo, parent=parent,
                             groups=session.services.part_groups.choices(),
-                            group_id=source.group_id)
+                            group_id=source.group_id, session=session, print_source=source)
     dialog.setWindowTitle(f"Копія позиції «{source.name}»")
     dialog.name_edit.selectAll()  # назву майже завжди міняють: одразу під заміну
     if not dialog.exec():
@@ -162,7 +204,8 @@ def copy_part(session: Session, parent, source: CatalogPart,
     return _after_create(session, parent, part, dialog)
 
 
-_HEADERS = ["Назва", "Група", "Фото", "Стан", "Вніс"]
+# «КТ» і «Друк» (v18) в кінці, щоб не зсувати колонки, на які спираються тести.
+_HEADERS = ["Назва", "Група", "Фото", "Стан", "Вніс", "КТ", "Друк"]
 
 
 class PartsDialog(QDialog):
@@ -176,7 +219,7 @@ class PartsDialog(QDialog):
         self.groups_panel = PartGroupsPanel(session)
 
         self.filter_edit = QLineEdit()
-        self.filter_edit.setPlaceholderText("Пошук за назвою")
+        self.filter_edit.setPlaceholderText("Пошук за назвою або КТ")
         self.table = QTableWidget(0, len(_HEADERS))
         self.table.setHorizontalHeaderLabels(_HEADERS)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -254,6 +297,7 @@ class PartsDialog(QDialog):
                 part.name, self.group_paths.get(part.group_id, ""),
                 "так" if part.photo_file_id is not None else "-",
                 PART_STATUS_LABELS.get(part.status, part.status), part.proposer_login,
+                part.kt, part.print_summary,
             )
             for col, text in enumerate(values):
                 cell = QTableWidgetItem(text)
@@ -266,13 +310,14 @@ class PartsDialog(QDialog):
         self._show_preview()
 
     def _apply_filter(self, *_args) -> None:
-        """Ховає рядки поза вибраною групою (з підгрупами) і ті, де назва не
-        містить введеного в пошуку (без урахування регістру)."""
+        """Ховає рядки поза вибраною групою (з підгрупами) і ті, де ні назва,
+        ні КТ не містять введеного в пошуку (без урахування регістру)."""
         needle = self.filter_edit.text().strip().lower()
         groups = self.groups_panel.filter_ids()
         for row, part in enumerate(self.parts):
             hidden = (groups is not None and part.group_id not in groups) or (
-                bool(needle) and needle not in part.name.lower())
+                bool(needle) and needle not in part.name.lower()
+                and needle not in part.kt.lower())
             self.table.setRowHidden(row, hidden)
 
     def visible_names(self) -> list[str]:
@@ -305,6 +350,12 @@ class PartsDialog(QDialog):
             show_photo(self.preview, b"", "Виберіть позицію")
             return
         data = self._photo_bytes(part)
+        if part.photo_file_id is None and part.model_thumb_file_id is not None:
+            # Без фото показуємо мініатюру 3D-моделі друкованої позиції (v18).
+            try:
+                data = self.session.services.print_models.thumb_bytes(part)
+            except USER_ERRORS as exc:
+                self.preview.setToolTip(str(exc))
         if part.photo_file_id is not None and not data:
             show_photo(self.preview, b"", "Фото недоступне: " + self.preview.toolTip())
         else:
@@ -321,12 +372,14 @@ class PartsDialog(QDialog):
         if part is None or not self.moderator:
             return
         dialog = PartEditDialog(part, photo=self._photo_bytes(part), parent=self,
-                                groups=self.session.services.part_groups.choices())
+                                groups=self.session.services.part_groups.choices(),
+                                session=self.session)
         if dialog.exec():
             ok, _ = guarded(self, lambda: self.session.services.parts.update(
                 self.session.user, part.id, **dialog.values()))
             if ok:
                 _apply_photo(self.session, self, part.id, dialog)
+                _apply_model(self.session, self, part.id, dialog)
                 self._fill(part.id)
 
     def _copy(self, *_args) -> None:

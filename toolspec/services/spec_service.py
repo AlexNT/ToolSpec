@@ -37,7 +37,7 @@ price_usd_e4 (ввели в $, нічого не перераховується)
 
 Друкована деталь (v17, прохання Oleksii 21.12.2026): is_printed,
 print_weight_mg (вага в міліграмах), print_material (пластик) перевіряє
-_validate_print. Файл 3D-моделі з мініатюрою ставить окремий
+validate_print_fields (print_fields.py, спільний з номенклатурою). Файл 3D-моделі з мініатюрою ставить окремий
 PrintModelService (print_models.py). Копія рядка бере ті самі файли моделі.
 """
 
@@ -45,12 +45,13 @@ from __future__ import annotations
 
 from ..db import Repositories
 from ..models import (
-    LINE_TYPE_LABELS, MAX_PRINT_MATERIAL, MAX_PRINT_WEIGHT_MG, CatalogPart, SpecLine, User,
+    LINE_TYPE_LABELS, CatalogPart, SpecLine, User,
     uah_cents_to_usd_e4, usd_e4_to_uah_cents,
 )
 from .exchange_rate import ExchangeRates
 from .guards import CatalogError, require_revision_editable
 from .permissions import AccessDenied, can_manage_users
+from .print_fields import validate_print_fields
 
 # Текст помилки, коли ціну в гривнях нема за чим перерахувати.
 NO_RATE_MESSAGE = ("Курс долара недоступний, тому ціну в гривнях перерахувати не можна."
@@ -82,8 +83,10 @@ class SpecService:
         fields = dict(fields)
         fields.pop("name", None)
         fields.pop("designation", None)
+        part = None
         if "part_id" in fields:
-            fields["name"] = self._approved_part(fields["part_id"]).name
+            part = self._approved_part(fields["part_id"])
+            fields["name"] = part.name
         if "quantity" in fields and float(fields["quantity"]) <= 0:
             raise CatalogError("Кількість має бути більше нуля")
         if "unit_price_cents" in fields and int(fields["unit_price_cents"]) < 0:
@@ -99,7 +102,9 @@ class SpecService:
         if "to_accounting" in fields:
             # bool у 0/1: колонка INTEGER, а psycopg не перетворює bool на ціле.
             fields["to_accounting"] = 1 if fields["to_accounting"] else 0
-        _validate_print(fields)
+        validate_print_fields(fields)
+        if part is not None and part.is_printed:
+            _take_print_from_part(fields, part)
         return fields
 
     def _convert_price(self, fields: dict) -> None:
@@ -167,9 +172,11 @@ class SpecService:
         fields = self._validate_line(fields)
         with self.repos.db.transaction():
             self.repos.spec.update_line(line_id, **fields)
-            if line.model_file_id is not None and fields.get("is_printed") == 0:
-                # Галочку «друкована» зняли: модель від'єднано, запис files без
-                # посилань прибирається (сам файл у папці лишається).
+            if (line.model_file_id is not None and "model_file_id" in fields
+                    and fields["model_file_id"] != line.model_file_id):
+                # Галочку «друкована» зняли або рядок узяв модель з позиції:
+                # стара модель від'єднана, запис files без посилань
+                # прибирається (сам файл у папці лишається).
                 self.repos.files.delete_orphans()
 
     def delete_line(self, user: User, line_id: int) -> None:
@@ -256,33 +263,17 @@ class SpecService:
         return line
 
 
-def _validate_print(fields: dict) -> None:
-    """Поля друкованої деталі (v17): перевіряє і приводить до колонок бази.
+def _take_print_from_part(fields: dict, part: CatalogPart) -> None:
+    """Рядок з друкованою позицією переймає її друк (v18, 21.12.2026).
 
-    is_printed=False очищає вагу, пластик і посилання на модель: рядок
-    перестає бути друкованим, і старі значення в ньому лише заплутували б.
-    Самі файли моделі в папці лишаються (спільну папку з клієнтів не
-    чистимо), рядок files прибере delete_orphans.
-    Модель задається не тут, а через PrintModelService.set_model, бо їй
-    потрібен файл і мініатюра; model_file_id напряму з інтерфейсу не приймається.
+    У діалозі рядка блоку «Друкована деталь» немає (прохання Oleksii), друк
+    задається лише в номенклатурі. Тому при кожному збереженні рядка з
+    такою позицією в нього пишуться галочка, вага, пластик і посилання на
+    ті самі файли моделі (без копії файлу). Недрукована позиція друк рядка
+    не чіпає: рядки з v17, позначені вручну, лишаються як були.
     """
-    fields.pop("model_file_id", None)
-    fields.pop("model_thumb_file_id", None)
-    if "is_printed" in fields:
-        fields["is_printed"] = 1 if fields["is_printed"] else 0
-        if not fields["is_printed"]:
-            fields.update(print_weight_mg=0, print_material="",
-                          model_file_id=None, model_thumb_file_id=None)
-            return
-    if "print_weight_mg" in fields:
-        weight = int(fields["print_weight_mg"])
-        if weight < 0:
-            raise CatalogError("Вага деталі не може бути від'ємною")
-        if weight > MAX_PRINT_WEIGHT_MG:
-            raise CatalogError("Вага деталі завелика: найбільше 100 кг")
-        fields["print_weight_mg"] = weight
-    if "print_material" in fields:
-        material = " ".join(str(fields["print_material"]).split())
-        if len(material) > MAX_PRINT_MATERIAL:
-            raise CatalogError(f"Назва пластику довша за {MAX_PRINT_MATERIAL} символів")
-        fields["print_material"] = material
+    fields.update(
+        is_printed=1, print_weight_mg=part.print_weight_mg,
+        print_material=part.print_material, model_file_id=part.model_file_id,
+        model_thumb_file_id=part.model_thumb_file_id,
+    )

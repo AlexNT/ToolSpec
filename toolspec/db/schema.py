@@ -43,6 +43,9 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   group_id (v13): група номенклатури (part_groups.id) або NULL, «без групи».
   name_key (v16): ключ унікальності назви (models.part_name_key), на ньому
   UNIQUE індекс ux_parts_name_key; пише лише PartsRepo.
+  is_printed, print_weight_mg, print_material, model_file_id,
+  model_thumb_file_id (v18): друкована деталь, як у spec_lines (v17).
+  kt (v18): «КТ», внутрішній номер позиції, вільний текст, може бути порожнім.
 - part_groups (v13): групи і підгрупи номенклатури, дерево довільної
   вкладеності, як folders для виробів (parent_id NULL у груп верхнього
   рівня). Позиція належить одній групі будь-якого рівня.
@@ -80,7 +83,7 @@ import re
 from .database import POSTGRES, Database, DatabaseError
 from .part_name_keys import fill_part_name_keys
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -214,6 +217,20 @@ _MIGRATIONS = {
         "ALTER TABLE spec_lines ADD COLUMN model_file_id INTEGER",
         "ALTER TABLE spec_lines ADD COLUMN model_thumb_file_id INTEGER",
     ],
+    # v18: ті самі поля друкованої деталі в позиції номенклатури (прохання
+    # Oleksii 21.12.2026). Рядок специфікації, де вибрали друковану
+    # позицію, отримує з неї галочку, вагу, пластик і посилання на ті самі
+    # файли моделі. Без REFERENCES з тієї ж причини, що photo_file_id (v12).
+    18: [
+        "ALTER TABLE catalog_parts ADD COLUMN is_printed INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE catalog_parts ADD COLUMN print_weight_mg INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE catalog_parts ADD COLUMN print_material VARCHAR(100) NOT NULL DEFAULT ''",
+        "ALTER TABLE catalog_parts ADD COLUMN model_file_id INTEGER",
+        "ALTER TABLE catalog_parts ADD COLUMN model_thumb_file_id INTEGER",
+        # «КТ», внутрішній номер позиції (прохання Oleksii 21.12.2026).
+        # Не унікальний: правило нумерації ще не відоме, наявні позиції порожні.
+        "ALTER TABLE catalog_parts ADD COLUMN kt VARCHAR(60) NOT NULL DEFAULT ''",
+    ],
 }
 
 _TABLES = [
@@ -314,7 +331,13 @@ _TABLES = [
         approved_at VARCHAR(32) NOT NULL DEFAULT '',
         photo_file_id INTEGER,
         group_id INTEGER REFERENCES part_groups(id),
-        name_key VARCHAR(400) NOT NULL DEFAULT ''
+        name_key VARCHAR(400) NOT NULL DEFAULT '',
+        is_printed INTEGER NOT NULL DEFAULT 0,
+        print_weight_mg INTEGER NOT NULL DEFAULT 0,
+        print_material VARCHAR(100) NOT NULL DEFAULT '',
+        model_file_id INTEGER,
+        model_thumb_file_id INTEGER,
+        kt VARCHAR(60) NOT NULL DEFAULT ''
     )
     """,
     """

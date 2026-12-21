@@ -164,11 +164,12 @@ def test_main_window_parts_button(qapp, services, admin, designer, viewer):
 
 def test_part_edit_dialog_has_only_name_group_and_photo(qapp, services, admin, photo_file,
                                                        no_boxes):
-    # З v13 (18.12.2026) у формі ще й група; ціни й посилання, як і раніше, немає.
+    # З v13 (18.12.2026) у формі ще й група, з v18 (21.12.2026) «КТ», а з
+    # сесією ще й блок «Друк»; ціни й посилання, як і раніше, немає.
     dialog = PartEditDialog()
     labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
               for i in range(dialog.form.rowCount())]
-    assert labels == ["Назва", "Група", "Фото"]
+    assert labels == ["Назва", "КТ", "Група", "Фото"]
     assert dialog.values()["group_id"] is None
     assert dialog.photo_change() is None and not dialog.clear_btn.isEnabled()
     with pytest.raises(Exception, match="Непідтримуваний формат"):
@@ -192,7 +193,7 @@ def test_parts_dialog_shows_photo_column_and_preview(qapp, services, admin):
     dialog = PartsDialog(Session(services, admin))
     headers = [dialog.table.horizontalHeaderItem(c).text()
                for c in range(dialog.table.columnCount())]
-    assert headers == ["Назва", "Група", "Фото", "Стан", "Вніс"]
+    assert headers == ["Назва", "Група", "Фото", "Стан", "Вніс", "КТ", "Друк"]  # КТ і Друк з v18
     assert [dialog.table.item(r, 2).text() for r in range(2)] == ["так", "-"]
     dialog.table.selectRow(0)
     assert not dialog.preview.pixmap().isNull()

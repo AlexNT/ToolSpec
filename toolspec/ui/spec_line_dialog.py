@@ -25,8 +25,9 @@ line_type, тож у старих рядках тип лишається як б
 рядок з гривневою ціною відкривається в грн; якщо ціну не змінювати, вона
 так і лишається гривневою (без курсу теж можна зберегти інші поля).
 
-Блок «Друкована деталь» (v17, 21.12.2026) у print_part_box.py; модель
-прикріплює spec_tab.py після збереження рядка за model_change().
+Блоку «Друкована деталь» у цьому діалозі немає з 21.12.2026 (прохання
+Oleksii): друк задається лише в позиції номенклатури, а рядок бере його
+з позиції під час збереження (SpecService._validate_line).
 """
 
 from __future__ import annotations
@@ -46,7 +47,6 @@ from ..services.spec_service import NO_RATE_MESSAGE
 from .common import Session
 from .dialogs import _FormDialog
 from .parts_dialog import propose_part
-from .print_part_box import PrintPartBox
 
 # Позначка пункту зі старою назвою, якої немає в каталозі.
 _NOT_IN_CATALOG = " (немає в каталозі)"
@@ -137,9 +137,6 @@ class SpecLineDialog(_FormDialog):
         self.form.addRow("Посилання", self.url_edit)
         self.form.addRow("Примітка", self.note_edit)
         self.form.addRow("Бухгалтерія", self.accounting_check)
-        # Друкована деталь (v17): галочка, вага, пластик, модель STL/STEP.
-        self.print_box = PrintPartBox(session, line)
-        self.form.addRow("Друк", self.print_box)
         self.resize(560, 320)
 
         self.parts: dict[int, CatalogPart] = {}
@@ -269,15 +266,10 @@ class SpecLineDialog(_FormDialog):
             "url": self.url_edit.text(),
             "note": self.note_edit.text().strip(),
             "to_accounting": self.accounting_check.isChecked(),
-            **self.print_box.values(),
         }
         if part_id is not None:
             values["part_id"] = part_id
         return values
-
-    def model_change(self):
-        """Зміна 3D-моделі для PrintModelService.set_model після збереження рядка."""
-        return self.print_box.model_change()
 
     def accept(self) -> None:
         """Не закриває діалог з помилкою у полях, щоб введене не загубилось."""

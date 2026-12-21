@@ -43,24 +43,21 @@ def test_thumbnail_is_png_with_model(qapp, name):
     assert len(colors) > 2
 
 
-def test_dialog_hides_fields_until_checked(qapp, services, designer):
+def test_spec_line_dialog_has_no_print_block(qapp, services, designer):
+    # Прохання Oleksii 21.12.2026: друк задається лише в номенклатурі, у
+    # діалозі рядка галочки «Друкована деталь» немає.
     dialog = SpecLineDialog(Session(services, designer))
-    box = dialog.print_box
-    assert not box.check.isChecked() and box.details.isHidden()
-    assert box.values() == {"is_printed": False}
-    box.check.setChecked(True)
-    assert not box.details.isHidden()
-    box.weight_spin.setValue(12.5)
-    box.material_combo.setEditText("PETG")
-    assert box.values() == {"is_printed": True, "print_weight_mg": 12500,
-                            "print_material": "PETG"}
-    assert dialog.model_change() is None
+    labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
+              for i in range(dialog.form.rowCount())]
+    assert "Друк" not in labels
+    assert not hasattr(dialog, "print_box")
 
 
-def test_dialog_load_bad_model_keeps_file_without_thumb(qapp, services, designer, tmp_path):
+def test_box_load_bad_model_keeps_file_without_thumb(qapp, services, admin, tmp_path):
+    from toolspec.ui.parts_dialog import PartEditDialog
     bad = tmp_path / "broken.stl"
     bad.write_bytes(b"this is not an stl")
-    dialog = SpecLineDialog(Session(services, designer))
+    dialog = PartEditDialog(session=Session(services, admin))  # тримаємо, інакше Qt видалить блок
     box = dialog.print_box
     box.check.setChecked(True)
     box.load_file(bad)
@@ -69,46 +66,30 @@ def test_dialog_load_bad_model_keeps_file_without_thumb(qapp, services, designer
     assert "Мініатюру не вдалося зробити" in box.file_label.text()
 
 
-def test_add_printed_line_with_model_through_tab(qapp, services, designer, part, no_boxes,
-                                                 monkeypatch):
-    item = services.catalog.create_item(designer, "ОС-1", "Стенд")
+def test_printed_part_line_through_tab(qapp, services, admin, no_boxes, monkeypatch):
+    """Рядок з друкованою позицією показує друк і мініатюру моделі в таблиці."""
+    printed = services.parts.propose(admin, name="Кронштейн", is_printed=True,
+                                     print_weight_mg=3000, print_material="PLA")
+    path = DATA / "plate.step"
+    services.parts.set_model(admin, printed.id, path.read_bytes(), path.suffix,
+                             model_thumbnail_png(path.read_bytes(), path.suffix))
+    item = services.catalog.create_item(admin, "ОС-1", "Стенд")
     rev = services.catalog.current_revision(item.id)
-    part("Кронштейн")
-    tab = SpecTab(Session(services, designer))
+    tab = SpecTab(Session(services, admin))
     tab.show_revision(rev.id, True)
     assert tab.table.isColumnHidden(_HEADERS.index("Друк"))
 
     def fill(dialog):
         dialog.name_combo.setCurrentIndex(0)
-        box = dialog.print_box
-        box.check.setChecked(True)
-        box.weight_spin.setValue(3)
-        box.material_combo.setEditText("PLA")
-        box.load_file(DATA / "plate.step")
         return True
 
     monkeypatch.setattr(SpecLineDialog, "exec", fill)
     tab._add()
     assert no_boxes == []
     [line] = services.spec.list_lines(rev.id)
-    assert line.model_file_id and line.model_thumb_file_id
-    assert services.print_models.model_name(line) == "Кронштейн_1.step"
+    assert line.model_file_id == services.parts.get(printed.id).model_file_id
     print_col = _HEADERS.index("Друк")
     assert not tab.table.isColumnHidden(print_col)
     assert tab.table.item(0, print_col).text() == "PLA, 3 г"
-    # Мініатюра моделі в колонці «Фото», бо іншого фото в рядку немає.
+    # Мініатюра моделі в колонці «Фото»: фото позиції немає, а модель є.
     assert tab.table.item(0, _PHOTO_COL).data(Qt.ItemDataRole.DecorationRole) is not None
-
-    # Повторне відкриття показує збережену модель і дає її прибрати.
-    tab.table.selectRow(0)
-
-    def remove(dialog):
-        assert dialog.print_box.file_label.text() == "Кронштейн_1.step"
-        assert dialog.print_box.remove_btn.isEnabled()
-        dialog.print_box._remove()
-        return True
-
-    monkeypatch.setattr(SpecLineDialog, "exec", remove)
-    tab._edit()
-    [line] = services.spec.list_lines(rev.id)
-    assert line.is_printed and line.model_file_id is None

@@ -38,6 +38,18 @@ _unique_name перекладає в таке саме повідомлення.
 не посилається вже жодна позиція, фото чи відео, а самі файли в спільній
 папці програма не видаляє ніколи. Заміна чи прибирання фото однієї
 позиції міняє лише її photo_file_id і не чіпає іншу.
+
+Друкована деталь (v18, прохання Oleksii 21.12.2026): ті самі поля, що в
+рядку специфікації (v17): галочка, вага, пластик і модель STL/STEP з
+мініатюрою. Поля перевіряє print_fields.py, модель ставить set_model з
+тими самими правами, що й фото; файли лежать поруч з фото позиції в
+PARTS_PHOTO_DIR. Копія позиції бере ті самі файли моделі, як і фото.
+Рядок специфікації, де вибрали друковану позицію, переймає її значення
+(див. SpecService._validate_line).
+
+КТ (v18, прохання Oleksii 21.12.2026): внутрішній номер позиції, вільний
+текст до MAX_PART_KT символів. Унікальність не перевіряється, бо правило
+нумерації ще не назване; копія позиції КТ не переймає.
 """
 
 from __future__ import annotations
@@ -47,13 +59,15 @@ from contextlib import contextmanager
 from ..db import Repositories
 from ..db.database import is_unique_violation
 from ..models import (
-    LINE_TYPE_LABELS, PART_APPROVED, PART_PENDING, CatalogPart, User, normalize_part_name,
-    part_name_key,
+    LINE_TYPE_LABELS, MAX_PART_KT, PART_APPROVED, PART_PENDING, CatalogPart, User,
+    normalize_part_name, part_name_key,
 )
 from .guards import CatalogError
-from .media_limits import check_photo
+from .media_limits import check_model, check_photo
 from .media_service import MediaService
 from .permissions import AccessDenied, can_moderate_parts, require_edit
+from .print_fields import validate_print_fields
+from .print_models import THUMB_SUFFIX_NAME
 
 # Приписка до назви копії. Друга і далі копії отримують номер: «(копія 2)».
 COPY_SUFFIX = "копія"
@@ -121,10 +135,16 @@ class PartsService:
                 raise CatalogError("Посилання має починатися з http:// або https://")
         if "note" in values:
             values["note"] = values["note"].strip()
+        if "kt" in values:
+            # «КТ» (v18): внутрішній номер, лише обрізаємо пробіли; порожній дозволено.
+            values["kt"] = " ".join(str(values["kt"]).split())
+            if len(values["kt"]) > MAX_PART_KT:
+                raise CatalogError(f"КТ довший за {MAX_PART_KT} символів")
         if values.get("group_id") is not None:
             # Група (v13) має існувати: інакше позиція зникла б з дерева груп.
             if self.repos.part_groups.get(values["group_id"]) is None:
                 raise CatalogError("Групу номенклатури не знайдено")
+        validate_print_fields(values)
         return values
 
     def propose(self, user: User, **fields) -> CatalogPart:
@@ -175,6 +195,8 @@ class PartsService:
             "line_type": source.line_type, "unit": source.unit,
             "unit_price_cents": source.unit_price_cents, "url": source.url,
             "note": source.note, "group_id": source.group_id,
+            "is_printed": source.is_printed, "print_weight_mg": source.print_weight_mg,
+            "print_material": source.print_material,
         }
         values.update(fields)
         if "name" not in values:
@@ -185,6 +207,10 @@ class PartsService:
             new_id = self.repos.parts.add(status, user.id, **values)
             if source.photo_file_id is not None:
                 self.repos.parts.set_photo(new_id, source.photo_file_id)
+            if values.get("is_printed") and source.model_file_id is not None:
+                # Модель, як і фото, спільна з джерелом: той самий рядок files.
+                self.repos.parts.set_model(new_id, source.model_file_id,
+                                           source.model_thumb_file_id)
         return self.get(new_id)
 
     def approve(self, user: User, part_id: int) -> None:
@@ -205,6 +231,9 @@ class PartsService:
             self.repos.parts.update(part_id, **values)
             if "name" in values and values["name"] != part.name:
                 self.repos.parts.rename_in_spec(part_id, values["name"])
+            if part.model_file_id is not None and values.get("is_printed") == 0:
+                # Галочку «друкована» зняли: модель від'єднано від позиції.
+                self.repos.files.delete_orphans()
 
     def delete(self, user: User, part_id: int) -> None:
         """Адміністратор видаляє будь-яку невикористану позицію (так і відхиляє
@@ -252,6 +281,44 @@ class PartsService:
             return b""
         return self.media.file_bytes(part.photo_file_id)
 
+    # ---- 3D-модель друкованої позиції (v18) ----
+
+    def set_model(self, user: User, part_id: int, data: bytes | None, suffix: str = "",
+                  thumb_png: bytes | None = None) -> None:
+        """Ставить або прибирає (data=None) модель позиції разом з мініатюрою.
+
+        Так само, як PrintModelService.set_model для рядка: suffix це
+        розширення моделі (.stl, .step, .stp), thumb_png готова мініатюра або
+        None. Права ті самі, що на фото позиції. Рядки специфікації, що вже
+        посилаються на стару модель, її не втрачають.
+        Помилки: AccessDenied, CatalogError (позиції немає, вона не
+        друкована), MediaError (формат, розмір), FileStoreError (папка).
+        """
+        part = self.get(part_id)
+        self._require_part_editor(user, part)
+        if data is None:
+            with self.repos.db.transaction():
+                self.repos.parts.set_model(part_id, None, None)
+                self.repos.files.delete_orphans()
+            return
+        if not part.is_printed:
+            raise CatalogError(
+                "Модель можна додати лише до позиції з галочкою «Друкована деталь»")
+        check_model(suffix, len(data))
+        if thumb_png is not None:
+            check_photo(".png", len(thumb_png))
+        if self.media is None:
+            raise CatalogError("Файли позицій номенклатури в цьому запуску недоступні")
+        # Файли пишуться до запису в базу: при збої лишиться зайвий файл,
+        # а не посилання на файл, якого немає.
+        model_id = self.media.store_bytes(data, [PARTS_PHOTO_DIR], part.name, suffix)
+        thumb_id = (self.media.store_bytes(thumb_png, [PARTS_PHOTO_DIR],
+                                           part.name + THUMB_SUFFIX_NAME, ".png")
+                    if thumb_png is not None else None)
+        with self.repos.db.transaction():
+            self.repos.parts.set_model(part_id, model_id, thumb_id)
+            self.repos.files.delete_orphans()
+
     def _require_part_editor(self, user: User, part: CatalogPart) -> None:
         """Адміністратор править будь-яку позицію, конструктор лише свою пропозицію."""
         if can_moderate_parts(user):
@@ -259,7 +326,8 @@ class PartsService:
         require_edit(user)
         if not (part.is_pending and part.proposed_by == user.id):
             raise AccessDenied(
-                "Фото схваленої чи чужої позиції каталогу може змінити лише адміністратор")
+                "Фото чи модель схваленої або чужої позиції каталогу може змінити лише"
+                " адміністратор")
 
     @staticmethod
     def _require_moderator(user: User) -> None:

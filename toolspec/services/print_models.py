@@ -15,6 +15,13 @@
 FilesRepo.item_files).
 
 Права ті самі, що на правку рядка: guards.require_revision_editable.
+
+З v18 (21.12.2026) друкованою може бути і позиція номенклатури. Модель
+позиції ставить PartsService.set_model, а методи читання нижче
+(model_name, model_path, model_bytes, thumb_bytes) однаково працюють і з
+рядком, і з позицією: їм потрібні лише model_file_id і
+model_thumb_file_id. Рядок, де вибрано друковану позицію, отримує її
+модель (ті самі files.id) у SpecService._validate_line.
 """
 
 from __future__ import annotations
@@ -22,7 +29,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..db import Repositories
-from ..models import SpecLine, User
+from ..models import PrintedFields, SpecLine, User
 from .file_store import item_dir_parts
 from .guards import CatalogError, get_revision, require_revision_editable
 from .media_limits import check_model, check_photo, read_checked
@@ -86,14 +93,17 @@ class PrintModelService:
         data = read_checked(source, check_model)
         self.set_model(user, line_id, data, source.suffix, thumb_png)
 
-    def model_name(self, line: SpecLine) -> str:
-        """Ім'я файлу моделі в папці («Кронштейн_1.stl»), порожньо без моделі."""
+    def model_name(self, line: PrintedFields) -> str:
+        """Ім'я файлу моделі в папці («Кронштейн_1.stl»), порожньо без моделі.
+
+        line: рядок специфікації або позиція номенклатури (як і в методах нижче).
+        """
         if line.model_file_id is None:
             return ""
         meta = self.repos.files.meta(line.model_file_id)
         return meta["file_name"] if meta else ""
 
-    def model_path(self, line: SpecLine) -> Path:
+    def model_path(self, line: PrintedFields) -> Path:
         """Повний шлях до файлу моделі, щоб відкрити його програмою з системи.
 
         CatalogError, якщо моделі немає; FileStoreError, якщо Диск ще не
@@ -101,16 +111,16 @@ class PrintModelService:
         """
         meta = self.repos.files.meta(line.model_file_id) if line.model_file_id else None
         if meta is None or not meta["rel_path"]:
-            raise CatalogError("У рядка немає файлу 3D-моделі")
+            raise CatalogError("Файлу 3D-моделі немає")
         return self.media.store.path(meta["rel_path"], int(meta["size_bytes"]))
 
-    def model_bytes(self, line: SpecLine) -> bytes:
+    def model_bytes(self, line: PrintedFields) -> bytes:
         """Вміст файлу моделі (для перемальовування мініатюри)."""
         if line.model_file_id is None:
-            raise CatalogError("У рядка немає файлу 3D-моделі")
+            raise CatalogError("Файлу 3D-моделі немає")
         return self.media.file_bytes(line.model_file_id)
 
-    def thumb_bytes(self, line: SpecLine) -> bytes:
+    def thumb_bytes(self, line: PrintedFields) -> bytes:
         """PNG мініатюри; порожньо, якщо її немає."""
         if line.model_thumb_file_id is None:
             return b""

@@ -14,8 +14,12 @@ from .timeutil import now_iso
 
 # Поля, які людина вводить у формі позиції. status і авторів пишуть окремі методи.
 # group_id (v13): група номенклатури, None означає «без групи».
-_PART_COLUMNS = ("name", "line_type", "unit", "unit_price_cents", "url", "note", "group_id")
-
+# kt (v18): «КТ», внутрішній номер. Поля друкованої деталі (v18). model_file_id і model_thumb_file_id тут лише
+# для очищення, коли галочку «Друкована деталь» знімають; нову модель ставить
+# set_model, сервіс не пропускає їх з форми (print_fields.py).
+_PART_COLUMNS = ("name", "line_type", "unit", "unit_price_cents", "url", "note", "group_id",
+                 "is_printed", "print_weight_mg", "print_material", "model_file_id",
+                 "model_thumb_file_id", "kt")
 
 
 def _with_key(values: dict) -> dict:
@@ -38,7 +42,10 @@ def _to_part(row: dict) -> CatalogPart:
         unit_price_cents=row["unit_price_cents"], url=row["url"], note=row["note"],
         status=row["status"], proposed_by=row["proposed_by"],
         proposer_login=row["proposer_login"], photo_file_id=row["photo_file_id"],
-        group_id=row["group_id"],
+        group_id=row["group_id"], is_printed=bool(row["is_printed"]),
+        print_weight_mg=row["print_weight_mg"], print_material=row["print_material"],
+        model_file_id=row["model_file_id"], model_thumb_file_id=row["model_thumb_file_id"],
+        kt=row["kt"],
     )
 
 
@@ -93,6 +100,13 @@ class PartsRepo:
         """Ставить або (None) прибирає фото позиції. Сам файл не видаляється."""
         self.db.execute(
             "UPDATE catalog_parts SET photo_file_id = ? WHERE id = ?", (file_id, part_id)
+        )
+
+    def set_model(self, part_id: int, model_id: int | None, thumb_id: int | None) -> None:
+        """3D-модель друкованої позиції і її мініатюра (v18); None прибирає. Файли не видаляються."""
+        self.db.execute(
+            "UPDATE catalog_parts SET model_file_id = ?, model_thumb_file_id = ? WHERE id = ?",
+            (model_id, thumb_id, part_id),
         )
 
     def approve(self, part_id: int, user_id: int) -> None:

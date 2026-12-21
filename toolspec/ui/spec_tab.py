@@ -31,8 +31,8 @@ spec_thumbs.py; без фото чи з недоступним файлом кл
 Друковані деталі (v17, 21.12.2026, прохання Oleksii): колонка «Друк» з
 пластиком і вагою («PETG, 12,5 г») показується, лише якщо у виробі є такі
 рядки. Мініатюра 3D-моделі йде в колонку «Фото», коли іншого фото в рядку
-немає (spec_thumbs.py). Модель прикріплюється після збереження рядка
-(_apply_model).
+немає (spec_thumbs.py). З 21.12.2026 друк у діалозі рядка не правиться:
+рядок бере його з друкованої позиції номенклатури (spec_service.py).
 
 Кнопки «Звіт PDF» (повний, з фото) і «Звіт скорочений» (18.12.2026,
 прохання Oleksii) видно всім ролям: звіт лише читає специфікацію. Сама
@@ -245,22 +245,8 @@ class SpecTab(QWidget):
             ok, line_id = guarded(self, lambda: self.session.services.spec.add_line(
                 self.session.user, self.revision_id, **dialog.values()))
             if ok:
-                self._apply_model(line_id, dialog.model_change())
                 self._fill()
                 self.changed.emit()
-
-    def _apply_model(self, line_id: int, change) -> None:
-        """Прикріплює чи прибирає 3D-модель уже збереженого рядка (v17).
-
-        Окремим кроком після add_line/update_line: новому рядку потрібен id.
-        Якщо файл не записався (Диск недоступний), сам рядок лишається
-        збереженим, а людина бачить причину.
-        """
-        if change is None:
-            return
-        data, suffix, thumb = change
-        guarded(self, lambda: self.session.services.print_models.set_model(
-            self.session.user, line_id, data, suffix, thumb))
 
     def _edit(self, *_args) -> None:
         line = self._current_line()
@@ -271,7 +257,6 @@ class SpecTab(QWidget):
             ok, _ = guarded(self, lambda: self.session.services.spec.update_line(
                 self.session.user, line.id, **dialog.values()))
             if ok:
-                self._apply_model(line.id, dialog.model_change())
                 self._fill()
                 self.changed.emit()
 

@@ -69,8 +69,8 @@ class FilesRepo:
 
     def delete_orphans(self) -> int:
         """Видаляє файли, на які не посилається жодне фото, відео, позиція
-        номенклатури (фото позиції, v12) чи рядок специфікації (3D-модель і
-        мініатюра, v17). Повертає кількість."""
+        номенклатури (фото позиції v12, 3D-модель і мініатюра v18) чи рядок
+        специфікації (3D-модель і мініатюра, v17). Повертає кількість."""
         orphan_where = (
             " WHERE id NOT IN (SELECT file_id FROM photos WHERE file_id IS NOT NULL)"
             " AND id NOT IN (SELECT file_id FROM videos)"
@@ -80,6 +80,11 @@ class FilesRepo:
             " AND id NOT IN (SELECT model_file_id FROM spec_lines"
             " WHERE model_file_id IS NOT NULL)"
             " AND id NOT IN (SELECT model_thumb_file_id FROM spec_lines"
+            " WHERE model_thumb_file_id IS NOT NULL)"
+            # v18: те саме в позиції номенклатури.
+            " AND id NOT IN (SELECT model_file_id FROM catalog_parts"
+            " WHERE model_file_id IS NOT NULL)"
+            " AND id NOT IN (SELECT model_thumb_file_id FROM catalog_parts"
             " WHERE model_thumb_file_id IS NOT NULL)"
         )
         count = int(self.db.query_one("SELECT COUNT(*) AS n FROM files" + orphan_where)["n"])
@@ -117,17 +122,19 @@ class FilesRepo:
 
     def is_shared(self, file_id: int, item_id: int) -> bool:
         """Чи посилається на файл ще щось, крім виробу item_id: інший виріб (фото,
-        відео, 3D-модель рядка) або позиція номенклатури. Такий файл з місця не рухаємо (дедуплікація sha256)."""
+        відео, 3D-модель рядка) або позиція номенклатури (фото чи модель, v18). Такий файл з місця не рухаємо (дедуплікація sha256)."""
         row = self.db.query_one(
             "SELECT"
             " (SELECT COUNT(*) FROM photos p JOIN item_revisions r ON r.id = p.revision_id"
             "  WHERE p.file_id = ? AND r.item_id <> ?)"
             " + (SELECT COUNT(*) FROM videos v JOIN item_revisions r ON r.id = v.revision_id"
             "  WHERE v.file_id = ? AND r.item_id <> ?)"
-            " + (SELECT COUNT(*) FROM catalog_parts WHERE photo_file_id = ?)"
+            " + (SELECT COUNT(*) FROM catalog_parts WHERE photo_file_id = ?"
+            "  OR model_file_id = ? OR model_thumb_file_id = ?)"
             " + (SELECT COUNT(*) FROM spec_lines s JOIN item_revisions r ON r.id = s.revision_id"
             "  WHERE (s.model_file_id = ? OR s.model_thumb_file_id = ?) AND r.item_id <> ?) AS n",
-            (file_id, item_id, file_id, item_id, file_id, file_id, file_id, item_id),
+            (file_id, item_id, file_id, item_id, file_id, file_id, file_id, file_id, file_id,
+             item_id),
         )
         return int(row["n"]) > 0
 

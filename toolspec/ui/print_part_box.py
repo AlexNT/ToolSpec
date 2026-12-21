@@ -1,17 +1,22 @@
-"""Блок «Друкована деталь» у діалозі рядка специфікації (v17, 21.12.2026).
+"""Блок «Друкована деталь» у формі позиції номенклатури.
 
-Прохання Oleksii: галочка «Друкована деталь», а коли вона стоїть, поля
-ваги деталі, пластику і файл 3D-моделі STL чи STEP. Мініатюра моделі
-малюється автоматично при виборі файлу (model_thumb.py) і зберігається
-разом з моделлю (services/print_models.py).
+Прохання Oleksii (21.12.2026): галочка «Друкована деталь», а коли вона
+стоїть, поля ваги деталі, пластику і файл 3D-моделі STL чи STEP. Мініатюра
+моделі малюється автоматично при виборі файлу (model_thumb.py).
 
-Діалог нічого не пише сам: values() дає поля для SpecService, а
-model_change() каже, що робити з моделлю після збереження рядка. Так
-новий рядок спершу отримує id, а модель прикріплюється вже до нього
-(spec_tab.py, _apply_model).
+Спершу (v17) блок стояв у діалозі рядка специфікації, того ж дня його
+перенесли в позицію номенклатури (v18), а з діалогу рядка прибрали: рядок
+бере друк зі своєї позиції в SpecService. line тут може бути і SpecLine, і
+CatalogPart: поля друку в них однакові, читання файлів у PrintModelService
+працює з обома.
+
+Блок нічого не пише сам: values() дає поля для сервісу, а model_change()
+каже, що робити з моделлю після збереження. Так нова позиція спершу
+отримує id, а модель прикріплюється вже до неї (parts_dialog._apply_model,
+PartsService.set_model).
 
 Знята галочка ховає поля; після збереження сервіс очищає вагу, пластик і
-посилання на модель (spec_service._validate_print).
+посилання на модель (services/print_fields.py).
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from PySide6.QtWidgets import (
     QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..models import MAX_PRINT_WEIGHT_MG, PRINT_MATERIALS, SpecLine
+from ..models import MAX_PRINT_WEIGHT_MG, PRINT_MATERIALS, PrintedFields
 from ..services.media_limits import check_model, read_checked
 from ..services.model3d import ModelError
 from .common import USER_ERRORS, Session, guarded
@@ -39,9 +44,13 @@ MODEL_FILTER = "3D-моделі (*.stl *.step *.stp);;Усі файли (*)"
 
 
 class PrintPartBox(QWidget):
-    """Галочка і поля друкованої деталі для одного рядка (line=None для нового)."""
+    """Галочка і поля друкованої деталі.
 
-    def __init__(self, session: Session, line: SpecLine | None = None, parent=None):
+    line: рядок специфікації або позиція номенклатури, що редагується
+    (None для нового). Ім'я параметра лишилось від v17.
+    """
+
+    def __init__(self, session: Session, line: PrintedFields | None = None, parent=None):
         super().__init__(parent)
         self.session = session
         self.line = line
@@ -140,15 +149,20 @@ class PrintPartBox(QWidget):
 
     def _show_saved_model(self) -> None:
         """Модель, уже збережена в рядку: ім'я файлу і мініатюра з папки."""
-        models = self.session.services.print_models
         if not (self.line and self.line.model_file_id):
             self.file_label.setText("Файл моделі не вибрано")
             self._set_preview(None, "Немає моделі")
             self._update_buttons()
             return
-        self.file_label.setText(models.model_name(self.line))
+        self._show_model_of(self.line, "")
+
+    def _show_model_of(self, source: PrintedFields, note: str) -> None:
+        """Ім'я файлу і мініатюра моделі source (рядка чи позиції) з папки."""
+        models = self.session.services.print_models
+        self.file_label.setText(models.model_name(source) + note)
+        self.preview.setToolTip("")
         try:
-            png = models.thumb_bytes(self.line)
+            png = models.thumb_bytes(source)
         except USER_ERRORS as exc:
             # Диск не синхронізував мініатюру: діалог має відкритись усе одно.
             self._set_preview(None, "Мініатюра недоступна")
@@ -210,7 +224,7 @@ class PrintPartBox(QWidget):
     # ---- результат ----
 
     def values(self) -> dict:
-        """Поля друкованої деталі для SpecService (вага в міліграмах)."""
+        """Поля друкованої деталі для SpecService чи PartsService (вага в міліграмах)."""
         if not self.check.isChecked():
             return {"is_printed": False}
         return {
