@@ -1,4 +1,5 @@
-"""Іконки панелі дій головного вікна, намальовані кодом під колір теми.
+"""Іконки панелі дій головного вікна і кнопок вкладки «Специфікація»,
+намальовані кодом під колір теми.
 
 Чому не файли й не стандартні іконки Qt: стандартні (QStyle.SP_*) у Fusion
 кольорові й світлі, на темній темі частина з них губиться, а набору для
@@ -171,7 +172,51 @@ def _dollar(p: QPainter) -> None:
     p.drawLine(QPointF(12, 3), QPointF(12, 21))
 
 
-# Назва іконки -> функція малювання. Назви використовує main_window.py.
+def _sheet(p: QPainter) -> None:
+    """Аркуш звіту без загнутого кута: основа іконок звітів."""
+    p.drawRoundedRect(QRectF(5, 3, 14, 18), 2, 2)
+
+
+def _plus(p: QPainter) -> None:
+    """Додати рядок специфікації: плюс у колі."""
+    p.drawEllipse(QPointF(12, 12), 8.5, 8.5)
+    p.drawLine(QPointF(12, 8), QPointF(12, 16))
+    p.drawLine(QPointF(8, 12), QPointF(16, 12))
+
+
+def _report_full(p: QPainter) -> None:
+    """Повний звіт: аркуш з картинкою (рамка з горою) і рядком тексту під нею,
+    бо в повному звіті є фото."""
+    _sheet(p)
+    p.drawRect(QRectF(8, 6, 8, 6))
+    p.drawPolyline([QPointF(8.5, 11.5), QPointF(11, 9), QPointF(13, 11), QPointF(15.5, 8.5)])
+    p.drawLine(QPointF(8, 15), QPointF(16, 15))
+    p.drawLine(QPointF(8, 18), QPointF(13, 18))
+
+
+def _report_short(p: QPainter) -> None:
+    """Скорочений звіт: аркуш лише з рядками тексту, без картинки."""
+    _sheet(p)
+    for y, right in ((8, 16), (12, 16), (16, 13)):
+        p.drawLine(QPointF(8, y), QPointF(right, y))
+
+
+def _zip_models(p: QPainter) -> None:
+    """3D-моделі в zip: куб (три видимі грані) і стрілка вниз під ним.
+
+    Куб у ізометрії: верхня грань ромбом з центром (12, 5.5), бічні ребра
+    вниз на 6 одиниць.
+    """
+    p.drawPolygon([QPointF(12, 2), QPointF(18, 5.5), QPointF(12, 9), QPointF(6, 5.5)])
+    p.drawPolyline([QPointF(6, 5.5), QPointF(6, 11.5), QPointF(12, 15), QPointF(18, 11.5),
+                    QPointF(18, 5.5)])
+    p.drawLine(QPointF(12, 9), QPointF(12, 15))
+    p.drawLine(QPointF(12, 17), QPointF(12, 22))
+    p.drawPolyline([QPointF(9, 19.5), QPointF(12, 22), QPointF(15, 19.5)])
+
+
+# Назва іконки -> функція малювання. Назви використовують main_window.py і
+# (з 21.12.2026) кнопки вкладки «Специфікація» в spec_tab.py.
 _PAINTERS: dict[str, Painter] = {
     "new": _doc_plus,
     "edit": _pencil,
@@ -183,6 +228,10 @@ _PAINTERS: dict[str, Painter] = {
     "parts": _nut,
     "theme": _moon,
     "dollar": _dollar,
+    "plus": _plus,
+    "report_full": _report_full,
+    "report_short": _report_short,
+    "zip_models": _zip_models,
 }
 
 ICON_NAMES = tuple(_PAINTERS)

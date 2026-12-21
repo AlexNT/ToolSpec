@@ -7,12 +7,15 @@
 які людина вибрала тут.
 
 Керування: перетягування лівою кнопкою крутить модель (0,5° на піксель),
+колесико змінює масштаб (з 21.12.2026, прохання Oleksii: замість
+автозуму, через який розмір стрибав при повороті; ViewSettings.zoom),
 кнопки «Ізометрія», «Спереду», «Збоку», «Зверху» ставлять стандартні
 ракурси, списки «Вигляд» і «Колір» міняють стиль показу й колір пластику.
 
 Малювання в Python повільне на великих сітках, тому під час повороту
-малюється проріджена копія (не більше FAST_TRIANGLES трикутників) без
-згладжування, а повна модель лише після того, як кнопку миші відпустили.
+малюється спрощена копія (не більше FAST_TRIANGLES трикутників, вершини
+злиті в кубиках, mesh_simplify.py) без згладжування, а повна модель лише
+після того, як кнопку миші відпустили.
 Готова картинка кешується, поки не змінились ракурс чи розмір.
 
 Без розібраної моделі (файл не розібрано, Диск не віддав модель) віджет
@@ -26,14 +29,15 @@
 
 from __future__ import annotations
 
-from array import array
+from dataclasses import replace
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from ..services.mesh_simplify import cluster_triangles
 from ..services.model3d import Model3D
 from .model_thumb import (
     COLORS, DEFAULT_PITCH, DEFAULT_YAW, STYLE_LABELS, ViewSettings, image_to_png, render_model,
@@ -46,13 +50,23 @@ VIEW_H = 300
 # Скільки трикутників малювати під час повороту мишею. Заміряно 21.12.2026
 # на Ganymede: 20 тис. малюються за 0,35 с (поворот смикається), 8 тис.
 # приблизно за 0,15 с. Повна сітка 100 тис. після відпускання миші 2,4 с.
-FAST_TRIANGLES = 8_000
+# 12 тис. обрано, щоб типова деталь зі STEP (тестова bracket.step дає
+# 9,5 тис.) крутилась без спрощення: у STEP грані розбиті окремо, і злиття
+# вершин лишало б між ними щілини.
+FAST_TRIANGLES = 12_000
 
 # Понад цю площу (у пікселях) повна модель малюється без supersample:
 # у збільшеному вікні 1200x900 подвійне згладжування означало б картинку
 # 2400x1800, і поворот великої сітки чекав би кілька секунд. На такому
 # розмірі зубці країв і без нього майже не видно.
 SUPERSAMPLE_MAX_AREA = 2 * VIEW_W * VIEW_H
+
+# Колесико: множник масштабу на крок, межі масштабу і пауза після
+# останнього кроку, після якої модель малюється повністю (мс).
+ZOOM_STEP = 1.15
+ZOOM_MIN = 0.2
+ZOOM_MAX = 20.0
+ZOOM_SETTLE_MS = 250
 
 # Градусів повороту на піксель руху миші.
 DEGREES_PER_PIXEL = 0.5
@@ -68,15 +82,17 @@ STANDARD_VIEWS = {
 
 
 def thin_model(model: Model3D, limit: int = FAST_TRIANGLES) -> Model3D:
-    """Копія моделі з кожним k-м трикутником, щоб їх було не більше limit."""
-    count = model.triangle_count
-    if count <= limit:
+    """Спрощена копія моделі для повороту: не більше limit трикутників.
+
+    Вершини зливаються в кубиках (services/mesh_simplify.py), тож деталь
+    лишається суцільною, лише грубішою. До 21.12.2026 бралась кожна k-та
+    грань, і деталь під час повороту розсипалась на окремі трикутники.
+    """
+    if model.triangle_count <= limit:
         return model
-    step = -(-count // limit)  # ділення з округленням угору
-    thin = array("f")
-    for n in range(0, count, step):
-        thin.extend(model.triangles[9 * n:9 * n + 9])
-    return Model3D(triangles=thin, polylines=model.polylines)
+    return Model3D(triangles=cluster_triangles(model.triangles, limit),
+                   polylines=model.polylines, loose_polylines=model.loose_polylines,
+                   solid=model.solid)
 
 
 class ModelViewer(QWidget):
@@ -97,19 +113,28 @@ class ModelViewer(QWidget):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.model: Model3D | None = None
         self._fast: Model3D | None = None
-        self.view = ViewSettings()
+        # zoom=1: деталь вписана сферою, масштаб не змінюється при повороті.
+        self.view = ViewSettings(zoom=1.0)
         self._image: QImage | None = None
         self._static: QPixmap | None = None
         self._text = "Немає моделі"
         self._drag_from: QPoint | None = None
         self._dragging = False
+        # Після останнього кроку колесика через ZOOM_SETTLE_MS модель
+        # перемальовується повністю; до того спрощено, як під час повороту.
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.setInterval(ZOOM_SETTLE_MS)
+        self._settle.timeout.connect(self._finish_zoom)
 
     # ---- що показувати ----
 
     def set_model(self, model: Model3D | None) -> None:
         """Розібрана модель для повороту; None повертає до картинки чи тексту."""
         self.model = None if model is None or model.is_empty() else model
-        self._fast = thin_model(self.model) if self.model else None
+        # Спрощена копія робиться при першому повороті: на сітці 150 тис.
+        # трикутників це близько 1 с, і відкриття форми не має на це чекати.
+        self._fast = None
         self._image = None
         self.setCursor(Qt.CursorShape.OpenHandCursor if self.model
                        else Qt.CursorShape.ArrowCursor)
@@ -144,6 +169,8 @@ class ModelViewer(QWidget):
             self._image = None  # вікно змінило розмір: малюємо наново
         if self._image is None:
             if self._dragging:
+                if self._fast is None:
+                    self._fast = thin_model(self.model)
                 self._image = render_model(self._fast, width, height, self.view, supersample=1)
             elif width * height > SUPERSAMPLE_MAX_AREA:
                 self._image = render_model(self.model, width, height, self.view, supersample=1)
@@ -191,6 +218,34 @@ class ModelViewer(QWidget):
         self._drag_from = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.drag_by(0, 0, final=True)
+
+    def wheelEvent(self, event) -> None:
+        if self.model is None:
+            return
+        # angleDelta у восьмих частках градуса: один крок колесика 120.
+        self.zoom_by(event.angleDelta().y() / 120)
+        event.accept()
+
+    def zoom_by(self, steps: float) -> None:
+        """Масштаб на steps кроків колесика (угору більше, униз менше).
+
+        Кожен крок множить масштаб на ZOOM_STEP; межі ZOOM_MIN і ZOOM_MAX,
+        щоб деталь не зникла в точку і не вилізла за кадр цілком.
+        """
+        if self.model is None or not steps:
+            return
+        zoom = (self.view.zoom or 1.0) * ZOOM_STEP ** steps
+        self.view = replace(self.view, zoom=max(ZOOM_MIN, min(ZOOM_MAX, zoom)))
+        self._dragging = True
+        self._image = None
+        self.update()
+        self._settle.start()
+
+    def _finish_zoom(self) -> None:
+        self._dragging = False
+        self._image = None
+        self.update()
+        self.view_changed.emit()
 
     def drag_by(self, dx: int, dy: int, final: bool) -> None:
         """Поворот на рух миші (dx, dy) у пікселях. Окремо, щоб тести могли
@@ -257,9 +312,9 @@ class ModelViewPanel(QWidget):
 
     def _set_angles(self, yaw: float, pitch: float) -> None:
         v = self.viewer.view
-        self.viewer.set_view(ViewSettings(yaw, pitch, v.style, v.color))
+        self.viewer.set_view(replace(v, yaw=yaw, pitch=pitch))
 
     def _apply_look(self, *_args) -> None:
         v = self.viewer.view
-        self.viewer.set_view(ViewSettings(v.yaw, v.pitch, self.style_combo.currentData(),
-                                          self.color_combo.currentData()))
+        self.viewer.set_view(replace(v, style=self.style_combo.currentData(),
+                                     color=self.color_combo.currentData()))

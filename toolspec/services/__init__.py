@@ -16,6 +16,7 @@ from .legacy_files import migrate_legacy_files
 from .file_store import FileStore
 from .media_layout import MediaLayout
 from .media_service import MediaService
+from .model_archive import ModelArchiveService
 from .part_group_service import PartGroupService
 from .parts_service import PartsService
 from .print_models import PrintModelService
@@ -42,6 +43,8 @@ class AppServices:
     layout: MediaLayout
     # 3D-моделі друкованих деталей у рядках специфікації (v17, print_models.py).
     print_models: PrintModelService
+    # Усі 3D-моделі специфікації одним zip (model_archive.py).
+    model_archive: ModelArchiveService
 
     def close(self) -> None:
         self.repos.db.close()
@@ -82,4 +85,5 @@ def build_services(database_url: str, legacy_files_dir: Path | None = None,
         reports=ReportService(repos, catalog, folders, media, parts, rates),
         layout=layout,
         print_models=PrintModelService(repos, media),
+        model_archive=ModelArchiveService(repos, media),
     )

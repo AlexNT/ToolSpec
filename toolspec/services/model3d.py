@@ -12,9 +12,9 @@ STL дає сітку трикутників, і мініатюра виходи
 - текстовий: рядки «vertex x y z».
 
 STEP (ISO 10303-21) зберігає точну геометрію: поверхні й ребра, а не
-трикутники. Щоб розбити поверхні на трикутники, потрібне геометричне ядро
-(Open CASCADE, понад 100 МБ, exe виріс би в кілька разів), тому з STEP
-береться лише каркас: ребра EDGE_CURVE між вершинами. Прямі (LINE)
+трикутники. Геометричне ядро (Open CASCADE, понад 100 МБ) в exe не беремо;
+з 21.12.2026 грані розбиває на трикутники спрощений step_faces.py, а з
+ребер EDGE_CURVE між вершинами будується каркас. Прямі (LINE)
 малюються відрізком, кола (CIRCLE) і еліпси (ELLIPSE) дугою за їхньою
 площиною, B-сплайни ламаною через контрольні точки (наближено), решта
 кривих відрізком між вершинами. Відомі обмеження: збірки з кількох деталей
@@ -51,10 +51,18 @@ class Model3D:
 
     triangles: плоский масив float, по 9 чисел на трикутник (три вершини).
     polylines: ламані каркаса (STEP), кожна зі списку точок.
+    Для STEP з 21.12.2026 є і трикутники граней (step_faces.py), і ребра.
     """
 
     triangles: array = field(default_factory=lambda: array("f"))
     polylines: list[list[Vec]] = field(default_factory=list)
+    # Ребра STEP, що не лежать на розбитих на трикутники гранях (step_faces.py):
+    # у затіненому вигляді їх малюємо лініями, бо поверхні під ними немає.
+    loose_polylines: list[list[Vec]] = field(default_factory=list)
+    # Трикутники обходять вершини проти годинникової стрілки, якщо дивитись
+    # ззовні (STEP, step_faces._orient): рендер може не малювати звернені
+    # спиною. У STL порядок вершин не гарантований, там False.
+    solid: bool = False
 
     @property
     def triangle_count(self) -> int:
@@ -264,14 +272,23 @@ def parse_step(data: bytes) -> Model3D:
     entities = _entities(text)
     geometry = _StepGeometry(entities)
     model = Model3D()
-    for kind, args in entities.values():
-        if kind != "EDGE_CURVE":
-            continue
-        polyline = geometry.edge(args)
-        if polyline:
-            model.polylines.append(polyline)
+    edges: dict[int, list[Vec] | None] = {}
+    for entity_id, (kind, args) in entities.items():
+        if kind == "EDGE_CURVE":
+            edges[entity_id] = geometry.edge(args)
+    model.polylines = [line for line in edges.values() if line]
     if not model.polylines:
         raise ModelError("У файлі STEP немає ребер (EDGE_CURVE), каркас намалювати нічим")
+    # Поверхня граней трикутниками (21.12.2026); імпорт тут, бо step_faces
+    # сам бере з цього модуля розбір кривих.
+    from .step_faces import face_triangles
+    points = [p for line in model.polylines for p in line]
+    size = math.dist([min(p[i] for p in points) for i in range(3)],
+                     [max(p[i] for p in points) for i in range(3)])
+    model.triangles, covered = face_triangles(entities, geometry, size, edges)
+    model.solid = True
+    model.loose_polylines = [line for edge_id, line in edges.items()
+                             if line and edge_id not in covered]
     return model
 
 

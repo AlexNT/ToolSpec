@@ -80,3 +80,21 @@ def test_lock_icon_follows_lock_state(qapp, services, admin, designer):
     assert window.lock_action.text() == "Відкрити редагування"
     assert window.lock_action.icon().pixmap(24, 24).toImage() != closed
     window.close()
+
+
+def test_spec_tab_buttons_have_icons_and_follow_theme(qapp, services, admin):
+    """Кнопки вкладки «Специфікація» з іконками (21.12.2026, прохання Oleksii),
+    після зміни теми лінії перемальовуються під нове тло."""
+    from toolspec.ui.spec_tab import SpecTab
+
+    apply_theme(qapp, LIGHT)
+    tab = SpecTab(Session(services, admin))
+    buttons = [tab.add_btn, tab.edit_btn, tab.delete_btn, tab.report_btn,
+               tab.short_report_btn, tab.models_btn]
+    assert all(not btn.icon().isNull() for btn in buttons)
+    light, _ = _ink_lightness(tab.report_btn.icon())
+    apply_theme(qapp, DARK)
+    QApplication.processEvents()  # PaletteChange доходить подією
+    dark, _ = _ink_lightness(tab.report_btn.icon())
+    apply_theme(qapp, LIGHT)
+    assert light < 100 < 160 < dark

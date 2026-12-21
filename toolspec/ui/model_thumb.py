@@ -12,9 +12,14 @@
 Світло падає згори і трохи спереду (_LIGHT для ізометрії; при повороті
 воно крутиться разом з камерою), а не з точки погляду: інакше
 три видимі грані бруска мали б однаковий кут і злились би. Модуль косинуса, бо в багатьох STL вершини обходяться то за, то проти
-годинникової стрілки, і нормаль «назовні» визначити не можна. Каркас STEP
-малюється лініями зі згладжуванням. Малюємо вдвічі більшим і зменшуємо,
-щоб краї були рівні.
+годинникової стрілки, і нормаль «назовні» визначити не можна.
+
+STEP з 21.12.2026 теж має трикутники граней (services/step_faces.py), і
+вони орієнтовані назовні (Model3D.solid), тож повернуті спиною не
+малюються. У вигляді «Затінена з ребрами» справжні ребра STEP малюються
+разом з трикутниками в порядку глибини, трохи ближче до глядача
+(_EDGE_BIAS); у «Каркасі» лише ребра. Малюємо вдвічі більшим і
+зменшуємо, щоб краї були рівні.
 
 Кольори тут сталі, не з палітри: мініатюра це картинка-файл, однакова в
 обох темах і у звіті PDF, як фото.
@@ -31,7 +36,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
@@ -72,17 +77,23 @@ class ViewSettings:
     yaw: азимут глядача в градусах, від осі X проти годинникової стрілки,
     якщо дивитись згори. pitch: кут глядача над площиною XY у градусах,
     обмежується до ±90. style: один з STYLE_LABELS. color: «#rrggbb».
+    zoom: None (мініатюра за замовчуванням) вписує проєкцію в кадр щільно,
+    тож розмір залежить від ракурсу. Число (вікно перегляду, з 21.12.2026,
+    прохання Oleksii прибрати автозум) вписує в кадр сферу навколо деталі,
+    яка однакова з будь-якого боку, і множить масштаб на zoom: при
+    повороті розмір не стрибає, змінює його лише колесико.
     """
 
     yaw: float = DEFAULT_YAW
     pitch: float = DEFAULT_PITCH
     style: str = STYLE_SHADED
     color: str = COLORS["Синій"]
+    zoom: float | None = None
 
     def rotated(self, d_yaw: float, d_pitch: float) -> "ViewSettings":
         """Новий ракурс після повороту; кут над горизонтом не виходить за ±90°."""
         pitch = max(-90.0, min(90.0, self.pitch + d_pitch))
-        return ViewSettings((self.yaw + d_yaw) % 360, pitch, self.style, self.color)
+        return replace(self, yaw=(self.yaw + d_yaw) % 360, pitch=pitch)
 
     def axes(self):
         """(вправо, угору, до глядача): одиничні вектори екрана у світових осях.
@@ -109,6 +120,10 @@ _LIGHT = tuple(v / math.sqrt(sum(c * c for c in _LIGHT_RAW)) for v in _LIGHT_RAW
 # повернута низом до глядача, була б темною.
 _LIGHT_CAMERA = tuple(sum(a * b for a, b in zip(axis, _LIGHT))
                       for axis in ViewSettings().axes())
+
+# Зсув ребер STEP до глядача в стилі «Затінена з ребрами», частка розміру
+# картинки в одиницях моделі (див. _paint_triangles).
+_EDGE_BIAS = 0.02
 
 _BACKGROUND = QColor("#ffffff")
 _WIRE = QColor("#2b3a4a")
@@ -157,9 +172,18 @@ def render_model(model: Model3D, width: int = THUMB_WIDTH, height: int = THUMB_H
     max_x = max(p[0] for p in points)
     min_y = min(p[1] for p in points)
     max_y = max(p[1] for p in points)
-    span = max(max_x - min_x, (max_y - min_y) * w / h, 1e-9)
-    scale = w * (1 - 2 * _MARGIN) / span
-    cx, cy = (min_x + max_x) / 2, (min_y + max_y) / 2
+    if view.zoom is None:
+        # Щільно за проєкцією: деталь займає весь кадр (мініатюра за замовчуванням).
+        span = max(max_x - min_x, (max_y - min_y) * w / h, 1e-9)
+        scale = w * (1 - 2 * _MARGIN) / span
+        cx, cy = (min_x + max_x) / 2, (min_y + max_y) / 2
+    else:
+        # Сфера навколо рамки деталі: центр і радіус не залежать від ракурсу,
+        # тому при повороті масштаб сталий. Діаметр сфери вписується в
+        # меншу сторону кадру, далі множиться на zoom.
+        center, radius = _bounding_sphere(model)
+        cx, cy, _cz = project(*center)
+        scale = min(w, h) * (1 - 2 * _MARGIN) / (2 * max(radius, 1e-9)) * view.zoom
 
     def screen(p) -> QPointF:
         # Екранний y у Qt росте вниз, тому знак мінус.
@@ -168,30 +192,58 @@ def render_model(model: Model3D, width: int = THUMB_WIDTH, height: int = THUMB_H
     surface = QColor(view.color)
     painter = QPainter(image)
     try:
-        if projected:
-            if view.style == STYLE_WIRE:
+        if view.style == STYLE_WIRE or not projected:
+            # Каркас: ребра STEP, а для STL (ребер немає) сторони трикутників.
+            if lines:
+                _paint_lines(painter, lines, screen, surface.darker(160), supersample)
+            elif projected:
                 _paint_mesh_edges(painter, projected, screen, surface.darker(160), supersample)
-            else:
-                # Світло з осей камери назад у світові: lr*вправо + lu*угору + le*до глядача.
-                light = tuple(_LIGHT_CAMERA[0] * right[i] + _LIGHT_CAMERA[1] * up[i]
-                              + _LIGHT_CAMERA[2] * eye[i] for i in range(3))
-                _paint_triangles(painter, model, projected, screen, surface,
-                                 view.style == STYLE_EDGES, supersample, light)
-        if lines:
-            # Каркас STEP однаковий у всіх стилях: поверхонь у ньому немає.
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            pen = QPen(_WIRE if view.style != STYLE_WIRE else surface.darker(160),
-                       1.4 * supersample)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            for poly in lines:
-                painter.drawPolyline(QPolygonF([screen(p) for p in poly]))
+        else:
+            # Світло з осей камери назад у світові: lr*вправо + lu*угору + le*до глядача.
+            light = tuple(_LIGHT_CAMERA[0] * right[i] + _LIGHT_CAMERA[1] * up[i]
+                          + _LIGHT_CAMERA[2] * eye[i] for i in range(3))
+            # «З ребрами»: у STEP справжні ребра деталі, сортовані з
+            # трикутниками; у STL ребер немає, обводяться самі трикутники.
+            step_edges = lines if view.style == STYLE_EDGES else []
+            _paint_triangles(painter, model, projected, screen, surface,
+                             view.style == STYLE_EDGES and not lines, supersample, light,
+                             step_edges, (max_x - min_x + max_y - min_y) * _EDGE_BIAS, eye)
+            if view.style == STYLE_SHADED and model.loose_polylines:
+                # Ребра граней, які не вдалося розбити: інакше їх не видно зовсім.
+                _paint_lines(painter, [[project(*p) for p in poly]
+                                       for poly in model.loose_polylines],
+                             screen, _WIRE, supersample)
     finally:
         painter.end()
     if supersample == 1:
         return image
     return image.scaled(width, height, Qt.AspectRatioMode.IgnoreAspectRatio,
                         Qt.TransformationMode.SmoothTransformation)
+
+
+def _bounding_sphere(model: Model3D) -> tuple[tuple[float, float, float], float]:
+    """Центр рамки деталі і половина її діагоналі (за трикутниками і ребрами)."""
+    tri = model.triangles
+    coords = [list(tri[k::3]) for k in range(3)]
+    for poly in model.polylines:
+        for p in poly:
+            for k in range(3):
+                coords[k].append(p[k])
+    low = [min(c) for c in coords]
+    high = [max(c) for c in coords]
+    center = tuple((a + b) / 2 for a, b in zip(low, high))
+    return center, math.dist(low, high) / 2
+
+
+def _paint_lines(painter: QPainter, lines: list, screen, color: QColor,
+                supersample: int) -> None:
+    """Ламані поверх усього (каркас STEP)."""
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(color, 1.4 * supersample)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    for poly in lines:
+        painter.drawPolyline(QPolygonF([screen(p) for p in poly]))
 
 
 def _paint_mesh_edges(painter: QPainter, projected: list, screen, color: QColor,
@@ -207,11 +259,16 @@ def _paint_mesh_edges(painter: QPainter, projected: list, screen, color: QColor,
 
 def _paint_triangles(painter: QPainter, model: Model3D, projected: list, screen,
                      surface: QColor, edges: bool, supersample: int,
-                     light: tuple[float, float, float]) -> None:
+                     light: tuple[float, float, float], lines: list = (),
+                     bias: float = 0.0, eye: tuple = (0.0, 0.0, 1.0)) -> None:
     """Затінені трикутники від дальніх до ближніх.
 
     edges: обводити кожен трикутник темнішою лінією (стиль «Затінена з
-    ребрами»), інакше обведення кольором самої грані, щоб не було швів.
+    ребрами» для STL), інакше обведення кольором самої грані, щоб не було
+    швів. lines: спроєктовані ребра STEP, які малюються разом з
+    трикутниками в порядку глибини; bias зсуває їх ближче до глядача, щоб
+    ребро на краю грані не ховалось під її ж трикутниками, а ребра на
+    задньому боці деталі лишались закритими.
     """
     tri = model.triangles
     faces = []
@@ -227,13 +284,25 @@ def _paint_triangles(painter: QPainter, model: Model3D, projected: list, screen,
         length = math.sqrt(nx * nx + ny * ny + nz * nz)
         if length == 0:
             continue  # вироджений трикутник, площі немає
+        if model.solid and nx * eye[0] + ny * eye[1] + nz * eye[2] < 0:
+            continue  # STEP: трикутник повернутий від глядача, його закриває деталь
         cos = abs(nx * light[0] + ny * light[1] + nz * light[2]) / length
         faces.append(((a[2] + b[2] + c[2]) / 3, 0.3 + 0.7 * cos, a, b, c))
+    for poly in lines:
+        for a, b in zip(poly, poly[1:]):
+            # Світло None позначає відрізок ребра, а не трикутник.
+            faces.append(((a[2] + b[2]) / 2 + bias, None, a, b, None))
     faces.sort(key=lambda f: f[0])
     # Без згладжування: швидше, а шви між сусідніми трикутниками закриває
     # обведення тим самим кольором.
     edge_pen = QPen(surface.darker(220), 0.5 * supersample)
+    line_pen = QPen(_WIRE, 1.4 * supersample)
+    line_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     for _depth, light, a, b, c in faces:
+        if light is None:
+            painter.setPen(line_pen)
+            painter.drawLine(screen(a), screen(b))
+            continue
         color = QColor.fromRgbF(surface.redF() * light, surface.greenF() * light,
                                 surface.blueF() * light)
         painter.setPen(edge_pen if edges else color)

@@ -140,6 +140,9 @@ def test_spec_tab_report_buttons(services, admin, part, photo_file, tmp_path, mo
     monkeypatch.setattr(report_export, "_open_file", opened.append)
     tab = SpecTab(Session(services, admin))
     assert not tab.report_btn.isEnabled()
+    # Підписи кнопок з 21.12.2026 (прохання Oleksii): «Звіт повний» замість «Звіт PDF».
+    assert (tab.report_btn.text(), tab.short_report_btn.text()) == ("Звіт повний...",
+                                                                "Звіт скорочений...")
     tab.show_revision(services.catalog.current_revision(item.id).id, True)
     assert tab.report_btn.isEnabled() and tab.short_report_btn.isEnabled()
     tab.report_btn.click()

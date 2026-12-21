@@ -36,16 +36,20 @@ spec_thumbs.py; без фото чи з недоступним файлом кл
 немає (spec_thumbs.py). З 21.12.2026 друк у діалозі рядка не правиться:
 рядок бере його з друкованої позиції номенклатури (spec_service.py).
 
-Кнопки «Звіт PDF» (повний, з фото) і «Звіт скорочений» (18.12.2026,
+Кнопки «Звіт повний» (з фото; до 21.12.2026 «Звіт PDF») і «Звіт скорочений» (18.12.2026,
 прохання Oleksii) видно всім ролям: звіт лише читає специфікацію. Сама
-робота в ui/report_export.py.
+робота в ui/report_export.py. Поруч кнопка «3D-моделі (zip)...»
+(21.12.2026): з'являється, коли в рядках є 3D-моделі, архів збирає
+services/model_archive.py, зберігає ui/model_zip_export.py. Іконки кнопок
+малює icons.py кольором палітри, після зміни теми changeEvent їх
+перемальовує.
 
 Копіювання і вставка рядків (контекстне меню таблиці) у spec_clipboard.py.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QUrl, Qt, Signal
+from PySide6.QtCore import QEvent, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QPushButton,
@@ -54,6 +58,8 @@ from PySide6.QtWidgets import (
 
 from ..models import SpecLine, format_money, format_usd
 from .common import Session, confirm, guarded
+from .icons import make_icon
+from .model_zip_export import export_models_zip
 from .report_export import export_spec_report
 from .spec_clipboard import SpecCopyActions
 from .spec_line_dialog import SpecLineDialog
@@ -110,10 +116,14 @@ class SpecTab(QWidget):
         self.add_btn = QPushButton("Додати")
         self.edit_btn = QPushButton("Змінити")
         self.delete_btn = QPushButton("Видалити")
-        self.report_btn = QPushButton("Звіт PDF...")
+        self.report_btn = QPushButton("Звіт повний...")
         self.report_btn.setToolTip("Повний звіт: фото виробу і позицій, посилання, примітки")
         self.short_report_btn = QPushButton("Звіт скорочений...")
         self.short_report_btn.setToolTip("Назва, кількість, одиниця, ціна і сума, без фото")
+        # Видно лише, коли у специфікації є хоч одна 3D-модель (_fill).
+        self.models_btn = QPushButton("3D-моделі (zip)...")
+        self.models_btn.setToolTip("Зберегти всі 3D-моделі друкованих деталей одним архівом")
+        self.models_btn.setVisible(False)
 
         buttons = QHBoxLayout()
         for btn in (self.add_btn, self.edit_btn, self.delete_btn):
@@ -122,6 +132,7 @@ class SpecTab(QWidget):
         for btn in (self.report_btn, self.short_report_btn):
             btn.setEnabled(False)
             buttons.addWidget(btn)
+        buttons.addWidget(self.models_btn)
         buttons.addStretch(1)
         buttons.addWidget(self.total_label)
         layout = QVBoxLayout(self)
@@ -133,6 +144,14 @@ class SpecTab(QWidget):
         self.delete_btn.clicked.connect(self._delete)
         self.report_btn.clicked.connect(lambda: self._report(full=True))
         self.short_report_btn.clicked.connect(lambda: self._report(full=False))
+        self.models_btn.clicked.connect(self._export_models)
+        # Іконки кнопок (21.12.2026, прохання Oleksii): назва з icons.py на кнопку.
+        self._button_icons = {
+            self.add_btn: "plus", self.edit_btn: "edit", self.delete_btn: "delete",
+            self.report_btn: "report_full", self.short_report_btn: "report_short",
+            self.models_btn: "zip_models",
+        }
+        self._apply_icons()
         self.table.cellClicked.connect(self._on_click)
         self.table.cellDoubleClicked.connect(self._on_double_click)
         # Курсор-рука над підписом посилання, як у браузері. cellEntered
@@ -156,6 +175,7 @@ class SpecTab(QWidget):
         lines = self.session.services.spec.list_lines(self.revision_id) if self.revision_id else []
         rate = self.session.services.rates.rate
         thumbs = self.thumbs.for_lines(self.revision_id, lines)
+        self.models_btn.setVisible(self.session.services.model_archive.has_models(lines))
         self.table.setRowCount(len(lines))
         for row, line in enumerate(lines):
             values = [
@@ -205,6 +225,28 @@ class SpecTab(QWidget):
             self.revision_id))
         if ok:
             export_spec_report(self, self.session, revision.item_id, full)
+
+    def _apply_icons(self) -> None:
+        """Малює іконки кнопок кольором поточної палітри."""
+        palette = self.palette()
+        for btn, name in self._button_icons.items():
+            btn.setIcon(make_icon(name, palette))
+
+    def changeEvent(self, event) -> None:
+        """Після зміни теми іконки малюються заново: QIcon тримає готові пікселі,
+        і без цього на темній темі лишились би темні лінії."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "_button_icons"):
+            self._apply_icons()
+
+    def _export_models(self) -> None:
+        """Усі 3D-моделі специфікації одним zip (model_zip_export.py)."""
+        if not self.revision_id:
+            return
+        ok, revision = guarded(self, lambda: self.session.services.catalog.get_revision(
+            self.revision_id))
+        if ok:
+            export_models_zip(self, self.session, revision.item_id)
 
     def _current_line(self) -> SpecLine | None:
         row = self.table.currentRow()
