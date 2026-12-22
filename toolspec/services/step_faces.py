@@ -39,6 +39,7 @@ polygon2d.py.
 
 from __future__ import annotations
 
+import math
 import re
 from array import array
 
@@ -56,6 +57,8 @@ MAX_SPLIT = 4
 # (алгоритм художника), і великий трикутник верхньої грані інакше міг би
 # опинитись під стінкою отвору, яку він мав закрити.
 MAX_EDGE = 0.12
+# Запас рамки для перевірки трикутників грані, частка розміру деталі.
+BOX_MARGIN = 0.02
 
 
 # ---- межі граней ----
@@ -136,9 +139,12 @@ def _wraps(loop: list[Point2], surface: _Surface) -> bool:
     if surface.period_u is None or len(loop) < 2:
         return False
     # Відстань від останньої точки до першої замикає контур; для межі
-    # навколо осі після розгортання вона близька до цілого періоду.
+    # навколо осі після розгортання вона близька до цілого періоду. Поріг
+    # три чверті періоду, а не половина: межа половини циліндра (жолоб
+    # різьби) з неточно прочитаним ребром давала розрив рівно в пів
+    # періоду і вважалась обхідною.
     gap = loop[0][0] - loop[-1][0]
-    return abs(gap) > surface.period_u / 2
+    return abs(gap) > surface.period_u * 0.75
 
 
 def _remove_spikes(loop: list[Point2]) -> tuple[list[Point2], float | None]:
@@ -212,15 +218,29 @@ def _face_polygons(surface: _Surface, loops: list[list[Point2]]
 # ---- уточнення на кривій поверхні ----
 
 def _refine(surface: _Surface, tri: tuple[Point2, ...], tolerance: float, max_edge: float,
-            depth: int, out: array) -> None:
+            depth: int, out: array, cache: dict | None = None) -> None:
     """Кладе в out трикутник (у 3D), за потреби поділений на чотири:
     якщо середина якоїсь сторони на поверхні відходить від хорди більш як на
-    tolerance або сторона довша за max_edge."""
-    pts = [surface.xyz(*p) for p in tri]
+    tolerance або сторона довша за max_edge.
+
+    cache: точки поверхні за (u, v). Сусідні трикутники мають спільні
+    вершини й середини сторін, а точка B-сплайна коштує дорого: без кешу
+    корпус з різьбою (22.12.2026) рахував 900 тис. точок.
+    """
+    if cache is None:
+        cache = {}
+
+    def xyz(p: Point2) -> Vec:
+        q = cache.get(p)
+        if q is None:
+            q = cache[p] = surface.xyz(*p)
+        return q
+
+    pts = [xyz(p) for p in tri]
     if depth < MAX_SPLIT and surface.exact:
         for i in range(3):
             a, b = tri[i], tri[(i + 1) % 3]
-            mid = surface.xyz((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            mid = xyz(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
             chord = _scale(_add(pts[i], pts[(i + 1) % 3]), 0.5)
             if _dot(d := _sub(mid, chord), d) > tolerance * tolerance:
                 break
@@ -234,7 +254,7 @@ def _refine(surface: _Surface, tri: tuple[Point2, ...], tolerance: float, max_ed
             bc = ((b[0] + c[0]) / 2, (b[1] + c[1]) / 2)
             ca = ((c[0] + a[0]) / 2, (c[1] + a[1]) / 2)
             for part in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)):
-                _refine(surface, part, tolerance, max_edge, depth + 1, out)
+                _refine(surface, part, tolerance, max_edge, depth + 1, out, cache)
             return
     for p in pts:
         out.extend(p)
@@ -251,6 +271,13 @@ def face_triangles(entities: dict, geometry: _StepGeometry, size: float,
     """
     tolerance = max(size * CHORD_TOLERANCE, 1e-9)
     max_edge = max(size * MAX_EDGE, 1e-9)
+    # Рамка всіх ребер з запасом BOX_MARGIN розміру: справжня поверхня
+    # деталі з неї не виходить (_inside_box).
+    points = [p for line in edges.values() if line for p in line]
+    margin = size * BOX_MARGIN
+    box = ([min(p[k] for p in points) - margin for k in range(3)],
+           [max(p[k] for p in points) + margin for k in range(3)]) if points else (
+        [-math.inf] * 3, [math.inf] * 3)
     out = array("f")
     covered: set[int] = set()
     for kind, args in entities.values():
@@ -275,9 +302,24 @@ def face_triangles(entities: dict, geometry: _StepGeometry, size: float,
         except (ValueError, ZeroDivisionError, IndexError, KeyError):
             # Незвична геометрія однієї грані не має зупиняти всю модель.
             del out[before:]
+        if len(out) > before and not _inside_box(out, before, box):
+            # Трикутники вилізли за рамку ребер деталі: грань розбито
+            # неправильно (так з'являвся хибний конус). Краще показати її
+            # лише ребрами, ніж спотворити всю картинку.
+            del out[before:]
         if len(out) > before:
             covered.update(used)
     return out, covered
+
+
+def _inside_box(out: array, start: int, box: tuple[list[float], list[float]]) -> bool:
+    """Чи всі вершини трикутників від start лежать у рамці box (з запасом)."""
+    low, high = box
+    for i in range(start, len(out), 3):
+        for k in range(3):
+            if not low[k] <= out[i + k] <= high[k]:
+                return False
+    return True
 
 
 def _orient(out: array, start: int, surface: _Surface | None, sense: float) -> None:
@@ -286,21 +328,39 @@ def _orient(out: array, start: int, surface: _Surface | None, sense: float) -> N
 
     Тоді рендер може не малювати трикутники, повернуті до глядача спиною
     (вони все одно закриті), і алгоритм художника не плутається на ребрах.
-    Зовнішній бік: нормаль поверхні, помножена на sense грані. Якщо
-    поверхня не знає нормалі (площина наближення), трикутник додається
-    вдруге з протилежним обходом, щоб його було видно з обох боків.
+    Зовнішній бік: нормаль поверхні, помножена на sense грані. Усі
+    трикутники грані мають однаковий обхід у (u, v) (ear clipping і поділ
+    на чотири його зберігають), тому рішення приймається за одним, найбільшим
+    трикутником: так нормаль B-сплайна, для якої треба шукати параметри
+    точки, рахується раз на грань, а не на кожен трикутник. Якщо поверхня
+    не знає нормалі (площина наближення), кожен трикутник додається вдруге
+    з протилежним обходом, щоб його було видно з обох боків.
     """
     end = len(out)
-    for base in range(start, end, 9):
-        a = (out[base], out[base + 1], out[base + 2])
-        b = (out[base + 3], out[base + 4], out[base + 5])
-        c = (out[base + 6], out[base + 7], out[base + 8])
-        normal = surface.normal(_scale(_add(_add(a, b), c), 1 / 3)) if surface else None
-        if normal is None:
+    if end <= start:
+        return
+
+    def corners(base: int) -> tuple[Vec, Vec, Vec]:
+        return ((out[base], out[base + 1], out[base + 2]),
+                (out[base + 3], out[base + 4], out[base + 5]),
+                (out[base + 6], out[base + 7], out[base + 8]))
+
+    def doubled_area(base: int) -> float:
+        a, b, c = corners(base)
+        n = _cross(_sub(b, a), _sub(c, a))
+        return _dot(n, n)
+
+    probe = max(range(start, end, 9), key=doubled_area)
+    a, b, c = corners(probe)
+    normal = surface.normal(_scale(_add(_add(a, b), c), 1 / 3)) if surface else None
+    if normal is None:
+        for base in range(start, end, 9):
+            a, b, c = corners(base)
             out.extend((*a, *c, *b))
-            continue
-        if _dot(_cross(_sub(b, a), _sub(c, a)), normal) * sense < 0:
-            out[base + 3:base + 9] = array("f", (*c, *b))
+        return
+    if _dot(_cross(_sub(b, a), _sub(c, a)), normal) * sense < 0:
+        for base in range(start, end, 9):
+            out[base + 3:base + 9] = array("f", (*out[base + 6:base + 9], *out[base + 3:base + 6]))
 
 
 def _face(geometry: _StepGeometry, surface_ref: int, loops: list[list[Vec]],
@@ -319,8 +379,9 @@ def _face(geometry: _StepGeometry, surface_ref: int, loops: list[list[Vec]],
     outer, holes = polygons
     if len(outer) < 3:
         return surface
+    cache: dict = {}
     for tri in triangulate(outer, holes, best=not isinstance(surface, _Plane)):
-        _refine(surface, tri, tolerance, max_edge, 0, out)
+        _refine(surface, tri, tolerance, max_edge, 0, out, cache)
     return surface
 
 

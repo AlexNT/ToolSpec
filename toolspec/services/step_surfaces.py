@@ -5,8 +5,9 @@
 собі і назад, дає нормаль для орієнтації трикутників і, для сфери й
 конуса, координату полюса чи вершини. Кутові координати помножені на
 радіус, тож u і v у міліметрах. Підтримано PLANE, CYLINDRICAL_SURFACE,
-CONICAL_SURFACE, SPHERICAL_SURFACE і TOROIDAL_SURFACE; решта (B-сплайни
-тощо) отримує площину найкращого наближення до точок межі.
+CONICAL_SURFACE, SPHERICAL_SURFACE, TOROIDAL_SURFACE і (з 22.12.2026)
+незамкнений B_SPLINE_SURFACE_WITH_KNOTS (step_bspline_surface.py); решта
+отримує площину найкращого наближення до точок межі.
 """
 
 from __future__ import annotations
@@ -67,13 +68,27 @@ class _Plane(_Surface):
 class _Revolution(_Surface):
     """Циліндр і конус: радіус лінійно залежить від висоти, rho(h) = a + b * h.
 
-    a і b підбираються за точками межі методом найменших квадратів, а не
-    беруться з запису STEP: так не треба знати, в градусах чи радіанах
-    файл пише кут конуса. u = кут * середній радіус, v = висота.
+    Для конуса a і b підбираються за точками межі методом найменших
+    квадратів, а не беруться з запису STEP: так не треба знати, в градусах
+    чи радіанах файл пише кут конуса. Циліндр бере радіус з запису (b = 0).
+    u = кут * радіус, v = висота.
     """
 
-    def __init__(self, origin: Vec, z: Vec, x: Vec, points: list[Vec]):
+    def __init__(self, origin: Vec, z: Vec, x: Vec, points: list[Vec],
+                 radius: float | None = None):
+        """radius: точний радіус циліндра з запису STEP; тоді нахилу немає.
+
+        Для циліндра радіус з запису обов'язковий: підгонка за точками межі
+        при межі заввишки менше міліметра (виток різьби) давала помітний
+        нахил, і циліндр ставав конусом з вершиною за 30 см від деталі
+        (корпус з різьбою, 22.12.2026).
+        """
         self.o, self.z, self.x, self.y = origin, z, x, _cross(z, x)
+        if radius is not None:
+            self.a, self.b = radius, 0.0
+            self.scale = radius
+            self.period_u = _TWO_PI * radius
+            return
         heights, radii = [], []
         for p in points:
             d = _sub(p, origin)
@@ -202,10 +217,21 @@ def make_surface(geometry: _StepGeometry, ref: int, loops: list[list[Vec]]) -> _
         origin, z, x = place
         if kind == "PLANE":
             return _Plane(origin, z, x)
+        if kind == "CYLINDRICAL_SURFACE" and numbers and numbers[0] > 0:
+            return _Revolution(origin, z, x, [], radius=numbers[0])
         if kind in ("CYLINDRICAL_SURFACE", "CONICAL_SURFACE"):
             return _Revolution(origin, z, x, [p for loop in loops for p in loop])
         if kind == "SPHERICAL_SURFACE" and numbers and numbers[0] > 0:
             return _Sphere(origin, z, x, numbers[0])
         if kind == "TOROIDAL_SURFACE" and len(numbers) >= 2 and min(numbers[:2]) > 0:
             return _Torus(origin, z, x, numbers[0], numbers[1])
+    if kind == "B_SPLINE_SURFACE_WITH_KNOTS":
+        # Імпорт тут: step_bspline_surface сам бере _Surface з цього модуля.
+        from .step_bspline_surface import make_bspline_surface
+        try:
+            surface = make_bspline_surface(geometry, args)
+        except (ValueError, ZeroDivisionError, IndexError):
+            surface = None
+        if surface is not None:
+            return surface
     return _BestPlane(loops)

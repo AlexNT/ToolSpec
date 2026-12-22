@@ -16,10 +16,12 @@ STEP (ISO 10303-21) зберігає точну геометрію: поверх
 з 21.12.2026 грані розбиває на трикутники спрощений step_faces.py, а з
 ребер EDGE_CURVE між вершинами будується каркас. Прямі (LINE)
 малюються відрізком, кола (CIRCLE) і еліпси (ELLIPSE) дугою за їхньою
-площиною, B-сплайни ламаною через контрольні точки (наближено), решта
-кривих відрізком між вершинами. Відомі обмеження: збірки з кількох деталей
-можуть показатись купою, бо розміщення деталей (ITEM_DEFINED_TRANSFORMATION)
-не враховується; складні записи виду «#5=(...)» пропускаються.
+площиною, B-сплайни (з 22.12.2026) точками самої кривої з урахуванням
+ваг (bspline.py), а не ламаною через контрольні точки, решта кривих
+відрізком між вершинами. Складені записи виду «#5=( ... )» читаються лише
+для B-сплайнів (_entities), решта пропускається. Відоме обмеження: збірки
+з кількох деталей можуть показатись купою, бо розміщення деталей
+(ITEM_DEFINED_TRANSFORMATION) не враховується.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ import re
 import struct
 from array import array
 from dataclasses import dataclass, field
+
+from .bspline import evaluate, full_knots
 
 Vec = tuple[float, float, float]
 
@@ -127,15 +131,57 @@ def parse_stl(data: bytes) -> Model3D:
 # ---- STEP ----
 
 _ENTITY = re.compile(r"#(\d+)\s*=\s*([A-Z_][A-Z0-9_]*)\s*\((.*?)\)\s*;", re.S)
+# Складений запис «#5 = ( BOUNDED_CURVE() B_SPLINE_CURVE(...) ... );»: так
+# CAD пишуть раціональні B-сплайни (дуги, гвинтові лінії різьби).
+_COMPLEX = re.compile(r"#(\d+)\s*=\s*\((.*?)\)\s*;", re.S)
+_SUB_NAME = re.compile(r"([A-Z_][A-Z0-9_]*)\s*\(")
+_BRACKET = re.compile(r"[()]")
 _REF = re.compile(r"#(\d+)")
 _FLOAT = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
 def _entities(text: str) -> dict[int, tuple[str, str]]:
-    """id -> (тип, аргументи текстом) для простих записів секції DATA."""
+    """id -> (тип, аргументи текстом) для записів секції DATA.
+
+    Складені записи B-сплайнів (22.12.2026) зводяться до простого вигляду
+    з тим самим порядком аргументів: B_SPLINE_CURVE(...) і
+    B_SPLINE_CURVE_WITH_KNOTS(...) склеюються, а ваги RATIONAL_B_SPLINE_*
+    дописуються останньою групою. Інші складені записи пропускаються.
+    """
     start = text.find("DATA;")
     body = text[start:] if start >= 0 else text
-    return {int(m.group(1)): (m.group(2), m.group(3)) for m in _ENTITY.finditer(body)}
+    result = {int(m.group(1)): (m.group(2), m.group(3)) for m in _ENTITY.finditer(body)}
+    for m in _COMPLEX.finditer(body):
+        parts = _sub_entities(m.group(2))
+        for kind in ("CURVE", "SURFACE"):
+            main, knots = parts.get(f"B_SPLINE_{kind}"), parts.get(f"B_SPLINE_{kind}_WITH_KNOTS")
+            if main is None or knots is None:
+                continue
+            args = f"'', {main}, {knots}"
+            weights = parts.get(f"RATIONAL_B_SPLINE_{kind}")
+            if weights is not None:
+                args += f", {weights}"
+            result[int(m.group(1))] = (f"B_SPLINE_{kind}_WITH_KNOTS", args)
+    return result
+
+
+def _sub_entities(text: str) -> dict[str, str]:
+    """Частини складеного запису: ім'я -> аргументи (дужки рахуються з вкладеністю)."""
+    parts: dict[str, str] = {}
+    pos = 0
+    while (m := _SUB_NAME.search(text, pos)) is not None:
+        # Дужки шукаються регулярним виразом, а не посимвольно: у записах
+        # поверхонь різьби тисячі посилань, і цикл по символах був помітно
+        # повільним.
+        depth, end = 1, len(text)
+        for bracket in _BRACKET.finditer(text, m.end()):
+            depth += 1 if bracket.group() == "(" else -1
+            if not depth:
+                end = bracket.start()
+                break
+        parts[m.group(1)] = text[m.end():end]
+        pos = end + 1
+    return parts
 
 
 def _strip_label(args: str) -> str:
@@ -217,14 +263,33 @@ class _StepGeometry:
             if arc:
                 return arc
         if kind == "B_SPLINE_CURVE_WITH_KNOTS":
-            # Перша група посилань у дужках: контрольні точки.
-            group = re.search(r"\(([^()]*#[^()]*)\)", _strip_label(curve_args))
-            if group:
-                points = [p for r in _REF.findall(group.group(1))
-                          if (p := self.point(int(r))) is not None]
-                if len(points) >= 2:
-                    return points if same_sense else points[::-1]
+            curve = self._bspline(curve_args)
+            if curve and len(curve) >= 2:
+                curve = _trim(curve, start, end) if same_sense else _trim(curve, end, start)
+                return curve if same_sense else curve[::-1]
         return [start, end]
+
+    def _bspline(self, args: str) -> list[Vec] | None:
+        """Точки B-сплайна (bspline.py), а якщо вузли не прочитано, контрольні точки.
+
+        Аргументи: '', степінь, (контрольні точки), форма, замкнена,
+        самоперетин, (кратності), (вузли), вид вузлів[, (ваги)].
+        """
+        body = _strip_label(args)
+        groups = re.findall(r"\(([^()]*)\)", body)
+        if not groups:
+            return None
+        points = [p for r in _REF.findall(groups[0]) if (p := self.point(int(r))) is not None]
+        degree_match = _FLOAT.search(body)
+        if len(groups) >= 3 and degree_match:
+            mults = [int(float(v)) for v in _FLOAT.findall(groups[1])]
+            knots = [float(v) for v in _FLOAT.findall(groups[2])]
+            weights = [float(v) for v in _FLOAT.findall(groups[3])] if len(groups) > 3 else None
+            curve = evaluate(int(float(degree_match.group(0))), points,
+                             full_knots(knots, mults), weights)
+            if curve:
+                return curve
+        return points
 
     def _conic(self, kind: str, args: str, start: Vec, end: Vec,
                same_sense: bool) -> list[Vec] | None:
@@ -263,6 +328,21 @@ class _StepGeometry:
             points.append(_add(center, _add(_scale(x, rx * math.cos(a)),
                                             _scale(y, ry * math.sin(a)))))
         return points if same_sense else points[::-1]
+
+
+def _trim(curve: list[Vec], start: Vec, end: Vec) -> list[Vec]:
+    """Частина кривої між найближчими до вершин ребра точками.
+
+    Ребро може займати лише частину кривої. Якщо найближча до кінця точка
+    стоїть раніше за найближчу до початку (замкнена крива), крива лишається
+    цілою, а кінці замінюються точними вершинами.
+    """
+    def nearest(p: Vec) -> int:
+        return min(range(len(curve)), key=lambda i: _dot(d := _sub(curve[i], p), d))
+
+    i, j = nearest(start), nearest(end)
+    part = curve[i:j + 1] if i < j else list(curve)
+    return [start, *part[1:-1], end] if len(part) >= 2 else [start, end]
 
 
 def parse_step(data: bytes) -> Model3D:

@@ -22,6 +22,9 @@ DATA = Path(__file__).parent / "data"
 REFERENCE = {
     "plate.step": (9989.38, 3900.53),
     "bracket.step": (31673.70, 8582.23),
+    # Та сама деталь, переведена в NURBS (tools/make_test_nurbs.py, 22.12.2026):
+    # усі грані B-сплайнові, ребра раціональними складеними записами.
+    "bracket_nurbs.step": (31713.28, 8591.77),
 }
 
 
@@ -49,8 +52,10 @@ def test_step_surface_matches_cad(name):
     assert model.loose_polylines == []  # усі грані розбито, голих ребер немає
     volume, surface = _volume_and_area(model.triangles)
     ref_volume, ref_area = REFERENCE[name]
-    assert volume == pytest.approx(ref_volume, rel=0.01)
-    assert surface == pytest.approx(ref_area, rel=0.01)
+    # NURBS наближається грубше (полюс сфери, шов), тому допуск 2 %.
+    tolerance = 0.02 if "nurbs" in name else 0.01
+    assert volume == pytest.approx(ref_volume, rel=tolerance)
+    assert surface == pytest.approx(ref_area, rel=tolerance)
 
 
 def test_unknown_surface_falls_back_to_best_plane():
@@ -101,3 +106,67 @@ def test_step_renders_solid():
 
     assert filled(ViewSettings()) > 0.3
     assert filled(ViewSettings(style=STYLE_WIRE)) < 0.15
+
+
+# ---- корпус з різьбою (22.12.2026): хибний конус ----
+
+def test_rational_bspline_edge_is_on_circle():
+    """Чверть кола раціональним B-сплайном (ваги 1, sqrt(2)/2, 1): точки
+    лежать на колі, а не на ламаній через контрольні точки."""
+    from toolspec.services.bspline import evaluate, full_knots
+    points = [(10.0, 0.0, 0.0), (10.0, 10.0, 0.0), (0.0, 10.0, 0.0)]
+    curve = evaluate(2, points, full_knots([0.0, 1.0], [3, 3]), [1.0, math.sqrt(0.5), 1.0])
+    assert curve[0] == pytest.approx(points[0]) and curve[-1] == pytest.approx(points[-1])
+    for x, y, _z in curve:
+        assert math.hypot(x, y) == pytest.approx(10.0, abs=1e-9)
+
+
+def test_complex_bspline_record_is_read():
+    """Складений запис «#n=( ... B_SPLINE_CURVE(...) ... )» стає B-сплайном."""
+    from toolspec.services.model3d import _entities
+    text = """DATA;
+#1 = CARTESIAN_POINT('', (10., 0., 0.));
+#2 = CARTESIAN_POINT('', (10., 10., 0.));
+#3 = CARTESIAN_POINT('', (0., 10., 0.));
+#4 =( BOUNDED_CURVE() B_SPLINE_CURVE(2, (#1, #2, #3), .CIRCULAR_ARC., .F., .F.)
+ B_SPLINE_CURVE_WITH_KNOTS((3, 3), (0., 1.), .UNSPECIFIED.) CURVE()
+ GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1., 0.7071067811865476, 1.))
+ REPRESENTATION_ITEM('') );
+"""
+    kind, args = _entities(text)[4]
+    assert kind == "B_SPLINE_CURVE_WITH_KNOTS"
+    from toolspec.services.model3d import _StepGeometry
+    curve = _StepGeometry(_entities(text))._bspline(args)
+    assert all(math.hypot(x, y) == pytest.approx(10.0, abs=1e-9) for x, y, _z in curve)
+
+
+def test_half_cylinder_strip_is_not_a_cap():
+    """Межа половини циліндра з розривом рівно в пів періоду не обходить вісь
+    (раніше так виходила «шапка» з вершиною конуса далеко за деталлю)."""
+    from toolspec.services.step_faces import _wraps
+    from toolspec.services.step_surfaces import _Revolution
+    cylinder = _Revolution((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), [], radius=7.5)
+    half = math.pi * 7.5
+    strip = [(0.0, 0.0), (-half, 0.0), (-half, 1.0), (0.0, 1.0)]
+    assert not _wraps(strip, cylinder)
+    assert _wraps([(0.0, 0.0), (-half, 0.0), (-2 * half * 0.9, 0.0)], cylinder)
+    # Циліндр з радіусом з файлу не має нахилу: вершини конуса немає.
+    assert cylinder.pole_v(0.0) is None
+
+
+def test_triangles_outside_part_are_dropped():
+    from array import array
+    from toolspec.services.step_faces import _inside_box
+    box = ([0.0, 0.0, 0.0], [10.0, 10.0, 10.0])
+    assert _inside_box(array("f", [1, 1, 1, 2, 2, 2, 3, 3, 3]), 0, box)
+    assert not _inside_box(array("f", [1, 1, 1, 2, 2, 2, 3, 3, 300]), 0, box)
+
+
+def test_triangulate_with_collinear_points():
+    """Прямі сторони з проміжними точками (ребра-B-сплайни) не зупиняють розбиття."""
+    side = [i / 4 for i in range(4)]
+    outer = ([(10 * t, 0) for t in side] + [(10, 10 * t) for t in side]
+             + [(10 - 10 * t, 10) for t in side] + [(0, 10 - 10 * t) for t in side])
+    hole = [(4, 4), (4, 6), (6, 6), (6, 4)]
+    triangles = triangulate(outer, [hole], best=True)
+    assert sum(abs(area(list(t))) for t in triangles) == pytest.approx(100 - 4)
