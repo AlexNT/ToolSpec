@@ -1,4 +1,4 @@
-# Опис збірки dist\ToolSpec_v<версія>.exe для PyInstaller. Запускати через build.ps1 або
+# Опис збірки dist\ToolSpec_<версія>.exe для PyInstaller. Запускати через build.ps1 або
 # `python -m PyInstaller --noconfirm --clean ToolSpec.spec`.
 #
 # Режим onefile: один файл у dist\, який зручно копіювати. При
@@ -14,7 +14,7 @@ from PyInstaller.utils.win32.versioninfo import (
 )
 
 # Збірка йде з кореня проєкту через `python -m PyInstaller`, тому пакет видно.
-from toolspec.version import exe_name, version_label, windows_version
+from toolspec.version import VERSION, exe_name, windows_version
 
 # Властивості exe (вкладка «Докладно» у Провіднику). 0422 українська мова,
 # 04B0 (1200) Unicode: ті самі числа мають стояти і в таблиці, і в Translation.
@@ -24,9 +24,9 @@ _version_info = VSVersionInfo(
     kids=[
         StringFileInfo([StringTable("042204B0", [
             StringStruct("FileDescription", "ToolSpec"),
-            StringStruct("FileVersion", version_label()),
+            StringStruct("FileVersion", VERSION),
             StringStruct("ProductName", "ToolSpec"),
-            StringStruct("ProductVersion", version_label()),
+            StringStruct("ProductVersion", VERSION),
             StringStruct("OriginalFilename", exe_name()),
         ])]),
         VarFileInfo([VarStruct("Translation", [0x0422, 1200])]),
@@ -71,7 +71,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name=exe_name(),  # ToolSpec_v1.0.exe
+    name=exe_name(),  # ToolSpec_1.0.0.exe
     debug=False,
     strip=False,
     upx=False,  # UPX часто дає хибні спрацювання антивірусів

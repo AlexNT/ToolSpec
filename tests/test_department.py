@@ -16,7 +16,7 @@ from toolspec.ui.common import Session  # noqa: E402
 from toolspec.ui.main_window import MainWindow  # noqa: E402
 from toolspec.ui.resources import department_name, resources_dir  # noqa: E402
 from toolspec.ui.theme import DARK, LIGHT, apply_theme  # noqa: E402
-from toolspec.version import version_label  # noqa: E402
+from toolspec.version import VERSION  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -55,7 +55,7 @@ def test_main_window_shows_department(qapp, services, designer, theme):
     try:
         window = MainWindow(Session(services, designer), theme, department="Production Support")
         assert window.windowTitle().startswith(
-            f"ToolSpec {version_label()} · Production Support: ")
+            f"ToolSpec {VERSION} · Production Support: ")
         label = window.department_label
         assert label.text() == "Production Support"
         assert label.font().bold()
@@ -71,7 +71,7 @@ def test_main_window_shows_department(qapp, services, designer, theme):
 
 def test_main_window_without_department(qapp, services, designer):
     window = MainWindow(Session(services, designer), department="")
-    assert window.windowTitle().startswith(f"ToolSpec {version_label()}: ")
+    assert window.windowTitle().startswith(f"ToolSpec {VERSION}: ")
     assert window.department_label.parent() is None
     window.close()
 

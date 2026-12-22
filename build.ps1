@@ -1,7 +1,7 @@
 ﻿# Повна збірка ToolSpec: перевірка синтаксису, тести, exe.
 # Запуск з кореня проєкту: powershell -ExecutionPolicy Bypass -File build.ps1
 # Якщо тести впали, exe не збирається: битий код не має потрапити в dist.
-# Результат: dist\ToolSpec_v<версія>.exe, номер з toolspec\version.py.
+# Результат: dist\ToolSpec_<версія>.exe, номер з toolspec\version.py.
 # Файли попередніх версій у dist\ лишаються. Проміжні файли PyInstaller лежать у build\.
 
 $ErrorActionPreference = "Stop"

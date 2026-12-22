@@ -32,7 +32,7 @@ from .items_panel import ItemsPanel
 from .parts_dialog import PartsDialog
 from .rate_updater import RateUpdater
 from .resources import department_name
-from ..version import version_label
+from ..version import VERSION
 from .item_card import ItemCard
 from .theme import DARK, LIGHT, apply_theme, normalize
 from .users_dialog import UsersDialog
@@ -63,7 +63,7 @@ class MainWindow(QMainWindow):
         self.rate_updater = rate_updater
         user = session.user
         # Розділювач «·», а не тире: тире в текстах інтерфейсу не ставимо.
-        prefix = f"ToolSpec {version_label()}"
+        prefix = f"ToolSpec {VERSION}"
         if self.department:
             prefix += f" · {self.department}"
         self.setWindowTitle(
