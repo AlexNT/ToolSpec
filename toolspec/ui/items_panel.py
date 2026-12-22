@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from ..models import RatingSummary
 from .common import Session
+from .table_fit import MAX_COLUMN_WIDTH
 
 # «Автор» це items.author (вписують у формі виробу), «Додав» той, хто створив
 # запис (users через items.created_by). З 18.12.2026 це різні колонки, бо
@@ -45,7 +46,9 @@ class ItemsPanel(QWidget):
         self.list.setRootIsDecorated(False)
         self.list.setSortingEnabled(True)
         self.list.sortByColumn(0, Qt.SortOrder.AscendingOrder)
-        self.list.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        # Усі стовпці за вмістом, розтягується лише останній (прохання Oleksii
+        # 22.12.2026): зі Stretch на «Назві» вона обрізалась до «Ст...».
+        self.list.header().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -90,8 +93,11 @@ class ItemsPanel(QWidget):
             self.list.addTopLevelItem(row)
             if item.id == keep:
                 selected = row
-        for col in (0, COL_FOLDER, COL_AUTHOR, COL_ADDED_BY, COL_LOCK, COL_RATING):
+        for col in range(len(HEADERS)):
             self.list.resizeColumnToContents(col)
+            # Дуже довга назва не має розтягувати таблицю на кілька екранів.
+            if self.list.columnWidth(col) > MAX_COLUMN_WIDTH:
+                self.list.setColumnWidth(col, MAX_COLUMN_WIDTH)
         if selected is not None:
             self.list.setCurrentItem(selected)
         self.list.blockSignals(False)

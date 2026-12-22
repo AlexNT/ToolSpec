@@ -32,6 +32,7 @@ from ..services.drive_folder import locate_files_root
 from ..services.google_auth import GoogleAuth, GoogleAuthError, load_org_settings
 from ..services.secret_store import forget_passphrase, load_passphrase, save_passphrase
 from ..services.shared_connection import PassphraseRequired, parse_shared_text
+from . import button_icons
 from .common import Session
 from .db_settings_dialog import DbSettingsDialog
 from .login_dialog import GoogleSignInDialog
@@ -102,6 +103,9 @@ def run(base_dir: Path) -> int:
     config = load_config(base_dir)
     # Тема до вікна входу, щоб воно вже було в обраній схемі.
     theme = apply_theme(app, config.theme)
+    # Іконки на кнопках усіх вікон за текстом кнопки (button_icons.py);
+    # змінна тримає фільтр, щоб його не прибрав збирач сміття.
+    icon_filter = button_icons.install(app)  # noqa: F841
     try:
         org = load_org_settings(resources_dir())
     except GoogleAuthError as exc:

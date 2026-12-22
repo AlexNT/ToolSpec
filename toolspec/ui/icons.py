@@ -1,5 +1,5 @@
-"""Іконки панелі дій головного вікна і кнопок вкладки «Специфікація»,
-намальовані кодом під колір теми.
+"""Іконки панелі дій головного вікна, кнопок вкладки «Специфікація» і
+(з 22.12.2026) кнопок усіх діалогів, намальовані кодом під колір теми.
 
 Чому не файли й не стандартні іконки Qt: стандартні (QStyle.SP_*) у Fusion
 кольорові й світлі, на темній темі частина з них губиться, а набору для
@@ -20,6 +20,8 @@ from typing import Callable
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
+
+from . import icons_actions as _act
 
 # Розміри, для яких іконка малюється заздалегідь. 16 і 24 для звичайного
 # екрана, 32 і 48 для масштабу 150-200 % у Windows, щоб не було розмиття.
@@ -215,8 +217,9 @@ def _zip_models(p: QPainter) -> None:
     p.drawPolyline([QPointF(9, 19.5), QPointF(12, 22), QPointF(15, 19.5)])
 
 
-# Назва іконки -> функція малювання. Назви використовують main_window.py і
-# (з 21.12.2026) кнопки вкладки «Специфікація» в spec_tab.py.
+# Назва іконки -> функція малювання. Назви використовують main_window.py,
+# (з 21.12.2026) кнопки вкладки «Специфікація» в spec_tab.py і (з 22.12.2026)
+# кнопки всіх діалогів через button_icons.py.
 _PAINTERS: dict[str, Painter] = {
     "new": _doc_plus,
     "edit": _pencil,
@@ -232,6 +235,28 @@ _PAINTERS: dict[str, Painter] = {
     "report_full": _report_full,
     "report_short": _report_short,
     "zip_models": _zip_models,
+    # Загальні дії кнопок у діалогах (22.12.2026), малюнки в icons_actions.py,
+    # а відповідність тексту кнопки й іконки в button_icons.py.
+    "close": _act.close,
+    "check": _act.check,
+    "copy": _act.copy,
+    "save": _act.save,
+    "open": _act.open_external,
+    "folder_open": _act.folder_open,
+    "folder_plus": _act.folder_plus,
+    "paste": _act.paste,
+    "remove": _act.remove,
+    "database": _act.database,
+    "key": _act.key,
+    "login": _act.login,
+    "comment": _act.comment,
+    "image_plus": _act.image_plus,
+    "video_plus": _act.video_plus,
+    "propose": _act.send_up,
+    "view_iso": _act.view_iso,
+    "view_front": _act.view_front,
+    "view_side": _act.view_side,
+    "view_top": _act.view_top,
 }
 
 ICON_NAMES = tuple(_PAINTERS)

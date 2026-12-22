@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLineEdit,
+    QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit,
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -28,6 +28,7 @@ from .common import USER_ERRORS, Session
 from .part_groups_panel import PartGroupsPanel
 from .part_photo import make_preview_label, show_photo
 from .spec_thumbs import THUMB_H, THUMB_W, SpecThumbs
+from .table_fit import fit_columns, grow_after_show
 from .zoom_view import on_double_click, open_zoom
 
 HEADERS = ["Фото", "Назва", "КТ", "Група", "Друк"]
@@ -60,8 +61,8 @@ class PartPickerDialog(QDialog):
         self.table.setIconSize(QSize(THUMB_W, THUMB_H))
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(THUMB_H + 4)
-        self.table.horizontalHeader().setSectionResizeMode(
-            _NAME_COL, QHeaderView.ResizeMode.Stretch)
+        # Ширина стовпців за вмістом, вікно під таблицю (table_fit.py, 22.12.2026).
+        self._grown = False
         self.preview = make_preview_label()
 
         self.buttons = QDialogButtonBox(
@@ -83,6 +84,7 @@ class PartPickerDialog(QDialog):
         splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([240, 760])
+        self.splitter = splitter
         layout = QVBoxLayout(self)
         layout.addWidget(splitter, 1)
         layout.addWidget(self.buttons)
@@ -115,10 +117,15 @@ class PartPickerDialog(QDialog):
             if pixmap is not None:
                 self.table.item(row, _PHOTO_COL).setData(
                     Qt.ItemDataRole.DecorationRole, pixmap)
-        self.table.setColumnWidth(_PHOTO_COL, THUMB_W + 12)
-        for col in range(len(HEADERS)):
-            if col not in (_PHOTO_COL, _NAME_COL):
-                self.table.resizeColumnToContents(col)
+        # Стовпець мініатюр сталий: за вмістом він підігнався б під саму картинку.
+        fit_columns(self.table, fixed={_PHOTO_COL: THUMB_W + 12})
+
+    def showEvent(self, event) -> None:  # noqa: N802 (ім'я з Qt)
+        """Після першого показу вікно ширшає під таблицю (table_fit.py)."""
+        super().showEvent(event)
+        if not self._grown:
+            self._grown = True
+            grow_after_show(self.table, self.splitter)
 
     def _apply_filter(self, *_args) -> None:
         """Ховає позиції поза вибраною групою (з підгрупами) і ті, де ні

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from ..models import ROLE_ADMIN, ROLE_LABELS, ROLE_VIEWER, User
 from .common import Session, guarded
 from .dialogs import _FormDialog, _combo
+from .table_fit import fit_columns, grow_after_show
 
 
 def user_state(user: User) -> str:
@@ -108,7 +109,15 @@ class UsersDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         self.table.doubleClicked.connect(self._edit)
         self.resize(760, 360)
+        self._grown = False
         self._fill()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (ім'я з Qt)
+        """Після першого показу вікно ширшає під таблицю (table_fit.py)."""
+        super().showEvent(event)
+        if not self._grown:
+            self._grown = True
+            grow_after_show(self.table)
 
     def _fill(self) -> None:
         ok, users = guarded(self, lambda: self.session.services.auth.list_users(self.session.user))
@@ -123,7 +132,7 @@ class UsersDialog(QDialog):
                 cell = QTableWidgetItem(text)
                 cell.setData(Qt.ItemDataRole.UserRole, user.id)
                 self.table.setItem(row, col, cell)
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
 
     def _current(self) -> User | None:
         row = self.table.currentRow()

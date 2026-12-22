@@ -36,7 +36,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QWidget,
 )
@@ -48,6 +48,7 @@ from .dialogs import _FormDialog
 from .part_groups_panel import PartGroupsPanel
 from .part_photo import PartPhotoBox, make_preview_label, show_photo
 from .print_part_box import PrintPartBox
+from .table_fit import fit_columns, grow_after_show
 from .zoom_view import on_double_click, open_zoom
 
 
@@ -232,7 +233,9 @@ class PartsDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # Ширина стовпців за вмістом (table_fit.py), без Stretch на «Назві»:
+        # так вона обрізалась до «Гвинт ...» (скарга Oleksii 22.12.2026).
+        self._grown = False
         # Фото вибраної позиції праворуч від таблиці.
         self.preview = make_preview_label()
 
@@ -272,6 +275,7 @@ class PartsDialog(QDialog):
         splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([260, 840])
+        self.splitter = splitter
         layout = QVBoxLayout(self)
         layout.addWidget(splitter, 1)
         layout.addWidget(hint)
@@ -312,9 +316,16 @@ class PartsDialog(QDialog):
                 self.table.setItem(row, col, cell)
             if part.id == select_id:
                 self.table.selectRow(row)
-        self.table.resizeColumnsToContents()
+        fit_columns(self.table)
         self._apply_filter()
         self._show_preview()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (ім'я з Qt)
+        """Після першого показу вікно ширшає під таблицю (table_fit.py)."""
+        super().showEvent(event)
+        if not self._grown:
+            self._grown = True
+            grow_after_show(self.table, self.splitter)
 
     def _apply_filter(self, *_args) -> None:
         """Ховає рядки поза вибраною групою (з підгрупами) і ті, де ні назва,

@@ -52,7 +52,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+    QAbstractItemView, QApplication, QHBoxLayout, QLabel, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -64,6 +64,7 @@ from .report_export import export_spec_report
 from .spec_clipboard import SpecCopyActions
 from .spec_line_dialog import SpecLineDialog
 from .spec_thumbs import THUMB_H, THUMB_W, SpecThumbs
+from .table_fit import fit_columns
 from .zoom_view import open_zoom
 
 _HEADERS = ["№", "Фото", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
@@ -104,11 +105,9 @@ class SpecTab(QWidget):
         self.table.setHorizontalHeaderLabels(_HEADERS)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(
-            _NAME_COL, QHeaderView.ResizeMode.Stretch)
-        # Колонка мініатюр фіксованої ширини, рядки на висоту мініатюри.
-        self.table.horizontalHeader().setSectionResizeMode(
-            _PHOTO_COL, QHeaderView.ResizeMode.Fixed)
+        # Ширина стовпців за вмістом (table_fit.py, прохання Oleksii 22.12.2026):
+        # раніше «Назва» розтягувалась лише на залишок і обрізалась. Колонка
+        # мініатюр має сталу ширину, рядки на висоту мініатюри.
         self.table.setColumnWidth(_PHOTO_COL, THUMB_W + 8)
         self.table.verticalHeader().setDefaultSectionSize(THUMB_H + 4)
         self.thumbs = SpecThumbs(session.services)
@@ -207,9 +206,8 @@ class SpecTab(QWidget):
         self.table.setColumnHidden(_DESIGNATION_COL, not any(line.designation for line in lines))
         # «Друк» (v17): лише коли у виробі є друковані деталі.
         self.table.setColumnHidden(_PRINT_COL, not any(line.is_printed for line in lines))
-        self.table.resizeColumnsToContents()
-        # resizeColumnsToContents підганяє і колонку фото: повертаємо сталу ширину.
-        self.table.setColumnWidth(_PHOTO_COL, THUMB_W + 8)
+        # За вмістом підігналась би і колонка фото: їй стала ширина.
+        fit_columns(self.table, fixed={_PHOTO_COL: THUMB_W + 8})
         totals = [line.total_uah_cents(rate) for line in lines]
         if None in totals:
             self.total_label.setText("Разом за специфікацією: курс $ недоступний")
