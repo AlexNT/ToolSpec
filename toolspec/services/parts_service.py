@@ -50,6 +50,11 @@ PARTS_PHOTO_DIR. Копія позиції бере ті самі файли м�
 КТ (v18, прохання Oleksii 21.12.2026): внутрішній номер позиції, вільний
 текст до MAX_PART_KT символів. Унікальність не перевіряється, бо правило
 нумерації ще не назване; копія позиції КТ не переймає.
+
+Ціна за грам (v19, прохання Oleksii 22.12.2026): print_price_g_cents у
+копійках за грам. З неї і ваги рахується ціна рядка специфікації з цією
+позицією (CatalogPart.print_price_uah_cents, SpecService). Копія позиції
+ціну грама переймає, бо це властивість пластику, а не номер.
 """
 
 from __future__ import annotations
@@ -59,7 +64,7 @@ from contextlib import contextmanager
 from ..db import Repositories
 from ..db.database import is_unique_violation
 from ..models import (
-    LINE_TYPE_LABELS, MAX_PART_KT, PART_APPROVED, PART_PENDING, CatalogPart, User,
+    LINE_TYPE_LABELS, MAX_PART_KT, MAX_PRINT_PRICE_G_CENTS, PART_APPROVED, PART_PENDING, CatalogPart, User,
     normalize_part_name, part_name_key,
 )
 from .guards import CatalogError
@@ -145,6 +150,7 @@ class PartsService:
             if self.repos.part_groups.get(values["group_id"]) is None:
                 raise CatalogError("Групу номенклатури не знайдено")
         validate_print_fields(values)
+        _validate_price_per_gram(values)
         return values
 
     def propose(self, user: User, **fields) -> CatalogPart:
@@ -197,6 +203,7 @@ class PartsService:
             "note": source.note, "group_id": source.group_id,
             "is_printed": source.is_printed, "print_weight_mg": source.print_weight_mg,
             "print_material": source.print_material,
+            "print_price_g_cents": source.print_price_g_cents,
         }
         values.update(fields)
         if "name" not in values:
@@ -354,3 +361,23 @@ def _unique_name(values: dict):
             raise
         name = values.get("name", "")
         raise CatalogError(f"Позиція «{name}» уже є в каталозі") from exc
+
+
+def _validate_price_per_gram(values: dict) -> None:
+    """Ціна грама друку (v19): ціле число копійок від 0 до MAX_PRINT_PRICE_G_CENTS.
+
+    Знята галочка «Друкована деталь» обнуляє ціну разом з вагою і пластиком
+    (validate_print_fields уже поставив is_printed=0), щоб ціна рядка
+    більше не рахувалась з ваги. У spec_lines цієї колонки немає, тому
+    перевірка тут, а не в спільному print_fields.py.
+    """
+    if values.get("is_printed") == 0:
+        values["print_price_g_cents"] = 0
+        return
+    if "print_price_g_cents" in values:
+        price = int(values["print_price_g_cents"])
+        if price < 0:
+            raise CatalogError("Ціна за грам не може бути від'ємною")
+        if price > MAX_PRINT_PRICE_G_CENTS:
+            raise CatalogError("Ціна за грам завелика: найбільше 1000 грн")
+        values["print_price_g_cents"] = price

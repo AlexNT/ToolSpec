@@ -21,7 +21,8 @@ STEP = (DATA / "plate.step").read_bytes()
 
 
 def test_schema_version():
-    assert SCHEMA_VERSION == 18
+    # v19 (ціна за грам) лише додала колонку, усе з v18 лишилось; див. test_print_price.py.
+    assert SCHEMA_VERSION >= 18
 
 
 # ---- сервіс ----

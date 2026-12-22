@@ -25,6 +25,12 @@ PartsService.set_model).
 вже збереженої моделі файл читається з папки при відкритті форми; якщо
 його повернули чи змінили вигляд, після збереження пишеться нова
 мініатюра (сам файл моделі той самий, однаковий вміст не пишеться вдруге).
+
+Ціна за грам (22.12.2026, прохання Oleksii): поле в гривнях за грам, під
+ним ціна деталі (вага на ціну грама). values() передає її копійками в
+print_price_g_cents, а рядок специфікації з цією позицією отримує ціну
+з ваги (SpecService). Поле є лише в позиції номенклатури: у spec_lines
+такої колонки немає.
 """
 
 from __future__ import annotations
@@ -38,7 +44,10 @@ from PySide6.QtWidgets import (
     QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..models import MAX_PRINT_WEIGHT_MG, PRINT_MATERIALS, PrintedFields
+from ..models import (
+    MAX_PRINT_PRICE_G_CENTS, MAX_PRINT_WEIGHT_MG, PRINT_MATERIALS, PrintedFields, format_money,
+    printed_price_cents,
+)
 from ..services.media_limits import check_model, read_checked
 from ..services.model3d import ModelError, load_model
 from .common import USER_ERRORS, Session, guarded
@@ -77,6 +86,15 @@ class PrintPartBox(QWidget):
         self.weight_spin.setSuffix(" г")
         self.weight_spin.setValue((line.print_weight_mg / 1000) if line else 0)
 
+        # Ціна за грам у гривнях, дві цифри після коми, як копійки в базі.
+        self.price_spin = QDoubleSpinBox()
+        self.price_spin.setDecimals(2)
+        self.price_spin.setRange(0, MAX_PRINT_PRICE_G_CENTS / 100)
+        self.price_spin.setSuffix(" грн/г")
+        self.price_spin.setValue(getattr(line, "print_price_g_cents", 0) / 100 if line else 0)
+        self.price_spin.setToolTip("З ваги і ціни за грам рахується ціна деталі в специфікації")
+        self.cost_label = QLabel()
+
         self.material_combo = QComboBox()
         self.material_combo.setEditable(True)
         self.material_combo.addItems(PRINT_MATERIALS)
@@ -107,6 +125,8 @@ class PrintPartBox(QWidget):
         form = QFormLayout(self.details)
         form.setContentsMargins(0, 0, 0, 0)
         form.addRow("Вага деталі", self.weight_spin)
+        form.addRow("Ціна за грам", self.price_spin)
+        form.addRow("Ціна деталі", self.cost_label)
         form.addRow("Пластик", self.material_combo)
         form.addRow("Модель STL/STEP", model_row)
 
@@ -116,6 +136,9 @@ class PrintPartBox(QWidget):
         layout.addWidget(self.details)
 
         self.check.toggled.connect(self._on_toggled)
+        self.weight_spin.valueChanged.connect(self._update_cost)
+        self.price_spin.valueChanged.connect(self._update_cost)
+        self._update_cost()
         self.choose_btn.clicked.connect(self._choose)
         self.remove_btn.clicked.connect(self._remove)
         self.open_btn.clicked.connect(self._open)
@@ -133,6 +156,18 @@ class PrintPartBox(QWidget):
             # adjustSize обрізав кнопку «Додати в каталог...» поруч з назвою.
             hint = window.sizeHint()
             window.resize(max(window.width(), hint.width()), hint.height())
+
+    def _price_g_cents(self) -> int:
+        return round(self.price_spin.value() * 100)
+
+    def _update_cost(self, *_args) -> None:
+        """Ціна деталі під полем ціни за грам: вага на ціну грама."""
+        weight_mg = round(self.weight_spin.value() * 1000)
+        price = self._price_g_cents()
+        if weight_mg and price:
+            self.cost_label.setText(f"{format_money(printed_price_cents(weight_mg, price))} грн")
+        else:
+            self.cost_label.setText("не рахується: потрібні вага і ціна за грам")
 
     def _has_model(self) -> bool:
         if self._change is not None:
@@ -261,6 +296,7 @@ class PrintPartBox(QWidget):
             "is_printed": True,
             "print_weight_mg": round(self.weight_spin.value() * 1000),
             "print_material": self.material_combo.currentText().strip(),
+            "print_price_g_cents": self._price_g_cents(),
         }
 
     def model_change(self) -> tuple[bytes | None, str, bytes | None] | None:

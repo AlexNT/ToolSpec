@@ -55,6 +55,11 @@ MAX_PRINT_WEIGHT_MG = 100_000_000
 MAX_PRINT_MATERIAL = 100
 # Найдовший «КТ» позиції номенклатури, як VARCHAR(60) у catalog_parts.kt (v18).
 MAX_PART_KT = 60
+# Найбільша ціна грама друку (v19), 1000 грн у копійках: захист від
+# помилкового введення, реальні пластики коштують кілька гривень за грам.
+MAX_PRINT_PRICE_G_CENTS = 100_000
+# Найбільша ціна одиниці, що вміщується в INTEGER колонки unit_price_cents.
+MAX_UNIT_PRICE_CENTS = 2_000_000_000
 
 # Стан позиції номенклатури (таблиця catalog_parts, v11).
 # Конструктор пропонує позицію (pending), адміністратор схвалює (approved);
@@ -194,12 +199,18 @@ class PrintedFields:
 
     @property
     def print_summary(self) -> str:
-        """Коротко про друк для таблиці: «PETG, 12,5 г». Порожньо, якщо деталь не друкована."""
+        """Коротко про друк для таблиці: «PETG, 12,5 г». Порожньо, якщо деталь не друкована.
+
+        У позиції номенклатури з ціною за грам (v19) ще «2,40 грн/г»; у рядка
+        специфікації цього поля немає."""
         if not self.is_printed:
             return ""
         parts = [self.print_material] if self.print_material else []
         if self.print_weight_mg:
             parts.append(f"{format_weight(self.print_weight_mg)} г")
+        price_g = getattr(self, "print_price_g_cents", 0)
+        if price_g:
+            parts.append(f"{format_money(price_g)} грн/г")
         return ", ".join(parts) or "так"
 
 
@@ -300,10 +311,23 @@ class CatalogPart(PrintedFields):
     model_file_id: int | None = None
     model_thumb_file_id: int | None = None
     kt: str = ""  # «КТ», внутрішній номер позиції (v18), вільний текст
+    # Ціна грама друку в копійках (v19, прохання Oleksii 22.12.2026), 0: не задано.
+    print_price_g_cents: int = 0
 
     @property
     def is_pending(self) -> bool:
         return self.status == PART_PENDING
+
+    @property
+    def print_price_uah_cents(self) -> int | None:
+        """Ціна однієї деталі з ваги і ціни грама, у копійках.
+
+        None, якщо позиція не друкована або вага чи ціна грама не задані:
+        тоді ціну рядка вводять руками, як для будь-якої іншої позиції.
+        """
+        if not (self.is_printed and self.print_weight_mg and self.print_price_g_cents):
+            return None
+        return printed_price_cents(self.print_weight_mg, self.print_price_g_cents)
 
 
 @dataclass
@@ -375,6 +399,12 @@ def format_size(size_bytes: int) -> str:
     if size_bytes < 1024 * 1024:
         return f"{max(1, round(size_bytes / 1024))} КБ"
     return f"{size_bytes / (1024 * 1024):.1f} МБ".replace(".", ",")
+
+
+def printed_price_cents(weight_mg: int, price_g_cents: int) -> int:
+    """Ціна друкованої деталі в копійках: вага в грамах (weight_mg / 1000)
+    на ціну грама (копійки), округлено до копійки. 12,5 г по 2,40 грн/г = 30,00 грн."""
+    return round(weight_mg * price_g_cents / 1000)
 
 
 def format_weight(weight_mg: int) -> str:

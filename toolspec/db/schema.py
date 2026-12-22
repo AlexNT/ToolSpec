@@ -46,6 +46,8 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   is_printed, print_weight_mg, print_material, model_file_id,
   model_thumb_file_id (v18): друкована деталь, як у spec_lines (v17).
   kt (v18): «КТ», внутрішній номер позиції, вільний текст, може бути порожнім.
+  print_price_g_cents (v19): ціна грама друку в копійках, 0 не задано; з неї
+  і ваги SpecService рахує ціну рядка з друкованою позицією.
 - part_groups (v13): групи і підгрупи номенклатури, дерево довільної
   вкладеності, як folders для виробів (parent_id NULL у груп верхнього
   рівня). Позиція належить одній групі будь-якого рівня.
@@ -83,7 +85,7 @@ import re
 from .database import POSTGRES, Database, DatabaseError
 from .part_name_keys import fill_part_name_keys
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -231,6 +233,12 @@ _MIGRATIONS = {
         # Не унікальний: правило нумерації ще не відоме, наявні позиції порожні.
         "ALTER TABLE catalog_parts ADD COLUMN kt VARCHAR(60) NOT NULL DEFAULT ''",
     ],
+    # v19: ціна грама друку в позиції номенклатури (прохання Oleksii
+    # 22.12.2026). Наявні позиції отримують 0, тобто «не задано», і ціни
+    # рядків специфікації не змінюються.
+    19: [
+        "ALTER TABLE catalog_parts ADD COLUMN print_price_g_cents INTEGER NOT NULL DEFAULT 0",
+    ],
 }
 
 _TABLES = [
@@ -337,7 +345,8 @@ _TABLES = [
         print_material VARCHAR(100) NOT NULL DEFAULT '',
         model_file_id INTEGER,
         model_thumb_file_id INTEGER,
-        kt VARCHAR(60) NOT NULL DEFAULT ''
+        kt VARCHAR(60) NOT NULL DEFAULT '',
+        print_price_g_cents INTEGER NOT NULL DEFAULT 0
     )
     """,
     """

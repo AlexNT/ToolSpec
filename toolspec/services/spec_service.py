@@ -45,7 +45,7 @@ from __future__ import annotations
 
 from ..db import Repositories
 from ..models import (
-    LINE_TYPE_LABELS, CatalogPart, SpecLine, User,
+    LINE_TYPE_LABELS, MAX_UNIT_PRICE_CENTS, CatalogPart, SpecLine, User,
     uah_cents_to_usd_e4, usd_e4_to_uah_cents,
 )
 from .exchange_rate import ExchangeRates
@@ -91,6 +91,9 @@ class SpecService:
             raise CatalogError("Кількість має бути більше нуля")
         if "unit_price_cents" in fields and int(fields["unit_price_cents"]) < 0:
             raise CatalogError("Ціна не може бути від'ємною")
+        validate_print_fields(fields)
+        if part is not None and part.is_printed:
+            _take_print_from_part(fields, part)
         self._convert_price(fields)
         if "line_type" in fields and fields["line_type"] not in LINE_TYPE_LABELS:
             raise CatalogError(f"Невідомий тип рядка: {fields['line_type']}")
@@ -102,9 +105,6 @@ class SpecService:
         if "to_accounting" in fields:
             # bool у 0/1: колонка INTEGER, а psycopg не перетворює bool на ціле.
             fields["to_accounting"] = 1 if fields["to_accounting"] else 0
-        validate_print_fields(fields)
-        if part is not None and part.is_printed:
-            _take_print_from_part(fields, part)
         return fields
 
     def _convert_price(self, fields: dict) -> None:
@@ -271,7 +271,21 @@ def _take_print_from_part(fields: dict, part: CatalogPart) -> None:
     такою позицією в нього пишуться галочка, вага, пластик і посилання на
     ті самі файли моделі (без копії файлу). Недрукована позиція друк рядка
     не чіпає: рядки з v17, позначені вручну, лишаються як були.
+
+    Ціна (v19, прохання Oleksii 22.12.2026): якщо в позиції задані вага і
+    ціна грама, ціна одиниці рядка рахується з них у гривнях і замінює
+    введену руками; далі _convert_price переводить її в $ за поточним
+    курсом, як будь-яку гривневу ціну. Без курсу збереження такого рядка
+    дає CatalogError NO_RATE_MESSAGE. Рядки, збережені раніше, сервіс не
+    перераховує: нова ціна грама потрапляє в рядок, коли його збережуть знову.
     """
+    price = part.print_price_uah_cents
+    if price is not None:
+        if price > MAX_UNIT_PRICE_CENTS:
+            raise CatalogError("Ціна друкованої деталі завелика, перевірте вагу і ціну за грам")
+        for key in ("price_usd_e4", "unit_price_usd_e4", "unit_price_cents"):
+            fields.pop(key, None)
+        fields["price_uah_cents"] = price
     fields.update(
         is_printed=1, print_weight_mg=part.print_weight_mg,
         print_material=part.print_material, model_file_id=part.model_file_id,

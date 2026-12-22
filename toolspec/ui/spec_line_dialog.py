@@ -33,6 +33,12 @@ line_type, тож у старих рядках тип лишається як б
 Блоку «Друкована деталь» у цьому діалозі немає з 21.12.2026 (прохання
 Oleksii): друк задається лише в позиції номенклатури, а рядок бере його
 з позиції під час збереження (SpecService._validate_line).
+
+Ціна друкованої деталі (22.12.2026, прохання Oleksii): якщо в позиції
+задані вага і ціна за грам, поле ціни заповнюється їхнім добутком у грн і
+стає лише для читання, перемикач валюти вимикається, а під полем видно,
+як ціну пораховано. Те саме рахує і сервіс під час збереження, тож поле
+тут лише показує результат.
 """
 
 from __future__ import annotations
@@ -44,8 +50,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import (
-    CatalogPart, SpecLine, format_money, format_rate, format_usd, parse_money, parse_usd,
-    uah_cents_to_usd_e4, usd_e4_to_uah_cents,
+    CatalogPart, SpecLine, format_money, format_rate, format_usd, format_weight, parse_money,
+    parse_usd, uah_cents_to_usd_e4, usd_e4_to_uah_cents,
 )
 from ..services.permissions import can_moderate_parts
 from ..services.spec_service import NO_RATE_MESSAGE
@@ -132,6 +138,11 @@ class SpecLineDialog(_FormDialog):
         price_layout.addWidget(self.currency_combo)
         price_box.addLayout(price_layout)
         price_box.addWidget(self.price_hint)
+        # Як пораховано ціну друкованої деталі; порожній і схований для інших.
+        self.printed_label = QLabel()
+        self.printed_label.setWordWrap(True)
+        self.printed_label.hide()
+        price_box.addWidget(self.printed_label)
         self.url_edit = QLineEdit(line.url if line else "")
         self.url_edit.setPlaceholderText("https://...")
         self.note_edit = QLineEdit(line.note if line else "")
@@ -157,6 +168,7 @@ class SpecLineDialog(_FormDialog):
         self.currency_combo.currentIndexChanged.connect(self._update_price_hint)
         self._update_price_hint()
         self._filling = False
+        self._apply_printed_price(self.parts.get(self.name_combo.currentData()))
 
     def _load_parts(self, select_id: int | None) -> None:
         """Заповнює список назв схваленими позиціями і вибирає select_id.
@@ -186,6 +198,7 @@ class SpecLineDialog(_FormDialog):
         if self._filling:
             return
         part = self.parts.get(self.name_combo.currentData())
+        self._apply_printed_price(part)
         if part is None:
             return
         self.unit_edit.setText(part.unit)
@@ -194,11 +207,41 @@ class SpecLineDialog(_FormDialog):
         # уже введене в рядку.
         # Ціна позиції стара, гривнева (unit_price_cents); без курсу її не
         # підставляємо, бо зберегти рядок у грн тоді не вийде.
-        if part.unit_price_cents and self.rate is not None:
+        if part.unit_price_cents and self.rate is not None and not self.printed_price:
             self.currency_combo.setCurrentIndex(1)
             self.price_edit.setText(format_money(part.unit_price_cents))
         if part.url:
             self.url_edit.setText(part.url)
+
+    @property
+    def printed_price(self) -> bool:
+        """Чи рахується ціна з ваги і ціни за грам (поле ціни лише для читання)."""
+        return self.price_edit.isReadOnly()
+
+    def _apply_printed_price(self, part: CatalogPart | None) -> None:
+        """Ціна з ваги і ціни за грам позиції part, або звичайне поле ціни.
+
+        Для друкованої позиції з вагою і ціною грама ставить «грн» і добуток
+        у поле, яке вже не правиться: сервіс однаково перерахує ціну під
+        час збереження. Для будь-якої іншої позиції поле знову відкрите,
+        а введене в ньому лишається.
+        """
+        price = part.print_price_uah_cents if part is not None else None
+        locked = price is not None
+        self.price_edit.setReadOnly(locked)
+        self.currency_combo.setEnabled(not locked)
+        self.printed_label.setVisible(locked)
+        if not locked:
+            self.printed_label.clear()
+            return
+        text = (f"Ціна з ваги: {format_weight(part.print_weight_mg)} г по "
+                f"{format_money(part.print_price_g_cents)} грн/г = {format_money(price)} грн")
+        if self.rate is None:
+            text += ". Без курсу НБУ рядок не зберегти, ціна рахується в гривнях"
+        else:
+            self.currency_combo.setCurrentIndex(1)
+        self.price_edit.setText(format_money(price))
+        self.printed_label.setText(text)
 
     def _pick(self) -> None:
         """Вибір позиції у вікні з деревом груп (part_picker.py)."""
