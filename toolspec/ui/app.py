@@ -8,7 +8,8 @@
    зашифрований фразою (services/shared_connection.py). Фраза питається
    один раз і зберігається в DPAPI.
    Папка фото і відео: та, де лежить цей файл, у локальному Google Диску
-   (services/drive_folder.py), або вказана вручну в toolspec.json.
+   (services/drive_folder.py), або вказана вручну в toolspec.json. Немає
+   локальної копії: та сама папка через Drive API (services/drive_store.py).
 3. База і користувач за поштою Google (AuthService.login_google). Невідома
    пошта стає запитом на доступ, який схвалює адміністратор.
 Будь-яка проблема з базою показує вікно «База даних» з поясненням.
@@ -28,13 +29,18 @@ from ..services import build_services
 from ..services.exchange_rate import rate_from_settings
 from ..services.auth_service import AuthError
 from ..services.db_setup import DatabaseError, is_postgres_url
+from ..services.drive_api import DriveApi
 from ..services.drive_folder import locate_files_root
-from ..services.google_auth import GoogleAuth, GoogleAuthError, load_org_settings
+from ..services.drive_store import DriveStore
+from ..services.google_auth import (
+    GoogleAuth, GoogleAuthError, GoogleIdentity, load_org_settings,
+)
 from ..services.secret_store import forget_passphrase, load_passphrase, save_passphrase
 from ..services.shared_connection import PassphraseRequired, parse_shared_text
 from . import button_icons
 from .common import Session
 from .db_settings_dialog import DbSettingsDialog
+from .drive_progress import run_with_progress
 from .login_dialog import GoogleSignInDialog
 from .main_window import MainWindow
 from .rate_updater import RateUpdater
@@ -89,6 +95,15 @@ def ask_passphrase(base_dir: Path, text: str, exc: PassphraseRequired) -> str | 
             continue
         save_passphrase(base_dir, dialog.passphrase)
         return url
+
+
+def open_drive(google: GoogleAuth, identity: GoogleIdentity) -> DriveStore | None:
+    """Папка ToolSpec на Диску за правами людини; None, якщо її id не задано в збірці."""
+    if not google.org.files_folder_id:
+        return None
+    drive = DriveStore(DriveApi(google, identity), google.org.files_folder_id)
+    drive.runner = run_with_progress
+    return drive
 
 
 def run(base_dir: Path) -> int:
@@ -151,10 +166,12 @@ def run(base_dir: Path) -> int:
                         return 0
             # Фото і відео лежать у тій самій папці на Диску, що й файл
             # налаштувань; шукаємо її локальну копію (services/drive_folder.py).
-            # Не знайдено: None, і вкладки фото й відео пояснять, що робити.
+            # Не знайдено: файли йдуть прямо з Диска за id папки (drive_store.py).
             files_root = locate_files_root(config.files_root, text)
+            drive = open_drive(google, identity)
             # files_dir потрібен лише щоб перенести в базу фото, збережені версією 1.
-            services = build_services(url, config.files_dir, files_root=files_root)
+            services = build_services(url, config.files_dir, files_root=files_root,
+                                      drive=drive)
         except GoogleAuthError as exc:
             # Немає доступу до файлу налаштувань, вимкнено Drive API в Google Cloud
             # або не дано дозволу на Диск; текст з кодом Google дає GoogleAuth.download.
@@ -176,6 +193,9 @@ def run(base_dir: Path) -> int:
             services.rates.set(rate_from_settings(config.usd_rate, config.usd_rate_date))
             updater = RateUpdater(services.rates, on_saved=lambda r: save_usd_rate(
                 base_dir, r.rate, r.date))
+            if drive is not None and services.media.store is drive:
+                # Локальної копії немає: картинки таблиць качаємо наперед у фоні.
+                drive.start_prefetch()
             window = open_main_window(  # noqa: F841 (тримає вікно живим)
                 Session(services, user), theme,
                 lambda name: save_theme(base_dir, name),

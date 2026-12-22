@@ -16,12 +16,14 @@
    і належати домену організації.
 
 Права (scopes): openid, email, profile і drive.readonly (лише читання тих
-файлів, до яких людина й так має доступ). Застосунок у Google Cloud типу
+файлів, до яких людина й так має доступ). Дозвіл на запис (scope drive)
+питається окремо, коли людина вперше додає файл без локальної папки Диска
+(grant_drive_write, drive_store.py). Застосунок у Google Cloud типу
 Internal: увійти можуть лише акаунти Workspace taf-ua.com.
 
 Налаштування організації лежать у resources/google_client.json (клієнт
-OAuth, завантажений з Google Cloud) і resources/organization.json (домен і
-id файлу підключення на Диску). Обидва лежать у git і вбудовуються в exe.
+OAuth, завантажений з Google Cloud) і resources/organization.json (домен,
+id файлу підключення і id папки ToolSpec на Диску). Обидва лежать у git і вбудовуються в exe.
 
 Для читання Диска в проєкті Google Cloud має бути увімкнено Google Drive
 API; інакше Google відповідає 403 accessNotConfigured навіть власнику файлу.
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import http.server
 import json
 import secrets
@@ -53,6 +56,8 @@ SCOPES = [
     "https://www.googleapis.com/auth/userinfo.profile",
     "https://www.googleapis.com/auth/drive.readonly",
 ]
+# Запис на Диск. Включає і читання.
+DRIVE_WRITE_SCOPE = "https://www.googleapis.com/auth/drive"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 DRIVE_FILE_URL = "https://www.googleapis.com/drive/v3/files/{file_id}"
 TOKEN_FILE = "google_token.dpapi"
@@ -74,6 +79,9 @@ class OrgSettings:
     token_uri: str
     domain: str
     connection_file_id: str
+    # Папка ToolSpec на Диску (id або посилання), одна для всіх. Порожньо:
+    # фото і відео лише з локальної копії папки.
+    files_folder_id: str = ""
 
 
 def load_org_settings(resources: Path) -> OrgSettings | None:
@@ -95,6 +103,7 @@ def load_org_settings(resources: Path) -> OrgSettings | None:
             token_uri=client.get("token_uri", "https://oauth2.googleapis.com/token"),
             domain=org["domain"].lower(),
             connection_file_id=org["connection_file_id"],
+            files_folder_id=str(org.get("files_folder_id", "")),
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise GoogleAuthError(f"Файли входу Google у {resources} неповні: {exc}") from exc
@@ -110,6 +119,26 @@ class HttpTransport:
     def get(self, url: str, access_token: str) -> tuple[int, bytes]:
         request = urllib.request.Request(url, headers={"Authorization": f"Bearer {access_token}"})
         return self._send(request)
+
+    def request(self, method: str, url: str, access_token: str, body: bytes | None = None,
+                headers: dict | None = None) -> tuple[int, dict, bytes]:
+        """Довільний запит з токеном: (код, заголовки малими літерами, тіло).
+
+        308 (частину файлу прийнято) urllib теж віддає як HTTPError, бо
+        адреси для переходу в цій відповіді немає.
+        """
+        request = urllib.request.Request(
+            url, data=body, method=method,
+            headers={"Authorization": f"Bearer {access_token}", **(headers or {})})
+        try:
+            # 120 с, бо сюди входить і відправка частини файлу на 8 МБ.
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return (response.status, {k.lower(): v for k, v in response.headers.items()},
+                        response.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
+        except (OSError, http.client.HTTPException) as exc:
+            raise GoogleAuthError(f"Немає зв'язку з Google: {exc}") from exc
 
     @staticmethod
     def _send(request) -> tuple[int, bytes]:
@@ -194,6 +223,8 @@ class GoogleAuth:
         self.http = transport or HttpTransport()
         self.open_url = open_url
         self.wait = wait
+        # Дозволи останнього отриманого токена, як їх перелічив Google.
+        self.granted_scopes: set[str] = set()
 
     # ---- токени ----
 
@@ -206,22 +237,25 @@ class GoogleAuth:
             data = {}
         if status != 200 or "access_token" not in data:
             raise GoogleAuthError(f"Google не видав токен: {data.get('error', status)}")
+        self.granted_scopes = set(str(data.get("scope", "")).split())
         return data
 
-    def _interactive(self) -> dict:
+    def _interactive(self, scopes: list[str] = SCOPES, login_hint: str = "") -> dict:
         verifier, challenge = _pkce()
         state = secrets.token_urlsafe(16)
 
         def auth_url(redirect_uri: str) -> str:
             query = {
                 "client_id": self.org.client_id, "redirect_uri": redirect_uri,
-                "response_type": "code", "scope": " ".join(SCOPES), "state": state,
+                "response_type": "code", "scope": " ".join(scopes), "state": state,
                 "code_challenge": challenge, "code_challenge_method": "S256",
                 # offline і consent: щоб Google видав токен оновлення.
                 "access_type": "offline", "prompt": "consent",
                 # hd підказує Google показати лише акаунти організації.
                 "hd": self.org.domain,
             }
+            if login_hint:
+                query["login_hint"] = login_hint
             return self.org.auth_uri + "?" + urllib.parse.urlencode(query)
 
         code, redirect_uri = self.wait(self.open_url, auth_url, state)
@@ -269,6 +303,42 @@ class GoogleAuth:
                 f"Увійдіть робочим акаунтом @{self.org.domain}, а не {email}"
             )
         return GoogleIdentity(email=email, full_name=str(info.get("name", "")), access_token=token)
+
+    def refresh_access_token(self) -> str:
+        """Новий токен доступу за збереженим входом, без браузера.
+
+        На відміну від _access_token збережений вхід не забувається: серед
+        роботи помилка частіше означає обрив зв'язку, ніж відкликаний токен.
+        """
+        refresh = secret_store.load_secret(self.data_dir, TOKEN_FILE)
+        if not refresh:
+            raise GoogleAuthError("Вхід Google на цьому комп'ютері забуто, перезапустіть ToolSpec")
+        return self._token_request({"refresh_token": refresh,
+                                    "grant_type": "refresh_token"})["access_token"]
+
+    def grant_drive_write(self, email: str) -> str:
+        """Питає в браузері дозвіл змінювати файли на Диску і повертає новий токен.
+
+        email: хто працює в програмі. Дозвіл від іншого акаунта відхиляється,
+        щоб файли не записувались від чужого імені. Збережений вхід
+        замінюється новим, тож наступні запуски вже мають цей дозвіл.
+        """
+        before = self.granted_scopes
+        try:
+            tokens = self._interactive([*SCOPES, DRIVE_WRITE_SCOPE], email)
+            if DRIVE_WRITE_SCOPE not in self.granted_scopes:
+                raise GoogleAuthError("Дозвіл змінювати файли на Google Диску не надано (на"
+                                      " сторінці Google лишилась знятою галочка)")
+            status, body = self.http.get(USERINFO_URL, tokens["access_token"])
+            got = str(json.loads(body).get("email", "")).lower() if status == 200 else ""
+            if got != email.lower():
+                raise GoogleAuthError(f"Дозвіл треба дати акаунтом {email}, а не {got or '?'}")
+        except GoogleAuthError:
+            self.granted_scopes = before
+            raise
+        if tokens.get("refresh_token"):
+            secret_store.save_secret(self.data_dir, TOKEN_FILE, tokens["refresh_token"])
+        return tokens["access_token"]
 
     def sign_out(self) -> None:
         """Забуває збережений вхід на цьому комп'ютері."""

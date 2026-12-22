@@ -23,6 +23,10 @@ media_layout.py (move і remove нижче); там же масове розкл
 повторюється (файли з папки програма не видаляє). Після запису ім'я не
 змінюється.
 
+На комп'ютері без локальної копії папки працює drive_store.py: той самий
+набір методів, але через Google Drive API. Він же дочитує файли, яких у
+локальній копії ще немає (параметр remote).
+
 Обмеження: номер рахується за локальною копією папки. Якщо два комп'ютери
 майже одночасно додадуть файл до того самого виробу, кожен візьме той
 самий номер, і Google Диск зробить конфліктну копію «(1)». Записи в базі
@@ -43,9 +47,13 @@ import os
 import re
 import shutil
 from pathlib import Path
+from typing import TYPE_CHECKING, Iterable
 
 from ..db import Repositories
 from .guards import CatalogError
+
+if TYPE_CHECKING:  # drive_store імпортує цей файл, справжній імпорт був би циклом
+    from .drive_store import DriveStore
 
 # Каталог для виробів поза каталогами.
 NO_FOLDER = "Без каталогу"
@@ -99,11 +107,26 @@ def item_dir_parts(repos: Repositories, item_id: int) -> list[str]:
     return (names or [NO_FOLDER]) + [safe_part(item.name, "виріб")]
 
 
-class FileStore:
-    """Читання і запис файлів у папці root. root None означає «папку не задано»."""
+def last_number(names: Iterable[str], stem: str) -> int:
+    """Найбільший номер серед імен «<stem>_<номер>.*» (0, якщо таких немає).
 
-    def __init__(self, root: Path | None):
+    Враховуються і .part, і конфліктні копії Диска «<stem>_5 (1).jpg»:
+    їхній номер теж зайнятий.
+    """
+    pattern = re.compile(re.escape(stem) + r"_(\d+)(?: \(\d+\))?\.", re.IGNORECASE)
+    return max((int(m.group(1)) for name in names if (m := pattern.match(name))), default=0)
+
+
+class FileStore:
+    """Читання і запис файлів у папці root. root None означає «папку не задано».
+
+    remote: DriveStore, з якого читаються файли, ще не синхронізовані на цей
+    комп'ютер. None: тоді про них лише повідомляється.
+    """
+
+    def __init__(self, root: Path | None, remote: DriveStore | None = None):
         self.root = Path(root) if root else None
+        self.remote = remote
 
     def _root(self) -> Path:
         if self.root is None:
@@ -122,6 +145,9 @@ class FileStore:
                 " Диск запущений і папка синхронізується."
             )
         return self.root
+
+    def require_write(self) -> None:
+        """У локальну папку пише сама Windows, окремий дозвіл Google не потрібен."""
 
     def save(self, data: bytes, dir_parts: list[str], base_name: str, suffix: str) -> str:
         """Записує файл як «<base_name>_<номер><suffix>» і повертає шлях відносно кореня.
@@ -154,15 +180,8 @@ class FileStore:
 
     @staticmethod
     def _last_number(folder: Path, stem: str) -> int:
-        """Найбільший номер серед файлів «<stem>_<номер>.*» у папці (0, якщо таких немає).
-
-        Враховуються і .part, і конфліктні копії Диска «<stem>_5 (1).jpg»:
-        їхній номер теж зайнятий.
-        """
-        pattern = re.compile(re.escape(stem) + r"_(\d+)(?: \(\d+\))?\.", re.IGNORECASE)
-        numbers = [int(m.group(1)) for entry in folder.iterdir()
-                   if (m := pattern.match(entry.name))]
-        return max(numbers, default=0)
+        """Найбільший номер серед файлів для stem у папці, див. last_number."""
+        return last_number((entry.name for entry in folder.iterdir()), stem)
 
     def move(self, rel_path: str, dir_parts: list[str]) -> str:
         """Копіює файл у папку dir_parts під тим самим ім'ям і повертає новий rel_path.
@@ -173,7 +192,7 @@ class FileStore:
         ім'я «<ім'я> (2).ext», «(3)»... Наявний файл не перезаписується.
         FileStoreError, якщо старого файлу немає (Диск ще не синхронізував).
         """
-        source = self.path(rel_path)
+        source = self._local_path(rel_path)
         parts = [safe_part(p) for p in dir_parts]
         folder = self._root().joinpath(*parts)
         folder.mkdir(parents=True, exist_ok=True)
@@ -193,6 +212,10 @@ class FileStore:
             number += 1
         os.replace(part, target)
         return "/".join(parts + [name])
+
+    def move_back(self, new_path: str, old_path: str) -> None:
+        """Скасування move, коли шлях не записався в базу. Тут нічого робити:
+        move лишає старий файл на місці, зайвою буде тільки копія."""
 
     def remove(self, rel_path: str) -> None:
         """Прибирає старий файл після перенесення. Нема файлу, нема й помилки."""
@@ -222,7 +245,22 @@ class FileStore:
             folder = folder.parent
 
     def path(self, rel_path: str, expected_size: int | None = None) -> Path:
-        """Повний шлях до наявного файлу. FileStoreError, якщо файлу ще немає."""
+        """Повний шлях до наявного файлу. FileStoreError, якщо файлу ще немає.
+
+        Чого немає в локальній копії, береться прямо з Диска (remote).
+        """
+        try:
+            return self._local_path(rel_path, expected_size)
+        except FileStoreError as local_error:
+            if self.remote is None:
+                raise
+            try:
+                return self.remote.path(rel_path, expected_size)
+            except FileStoreError as exc:
+                raise FileStoreError(f"{local_error} Прямо з Диска теж не вдалось: {exc}") from exc
+
+    def _local_path(self, rel_path: str, expected_size: int | None = None) -> Path:
+        """Те саме лише для локальної копії папки."""
         target = self._root().joinpath(*rel_path.split("/"))
         if not target.is_file():
             raise FileStoreError(

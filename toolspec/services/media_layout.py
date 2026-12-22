@@ -95,7 +95,13 @@ class MediaLayout:
             old = row["rel_path"]
             try:
                 new = self.store.move(old, parts)
-                self.repos.files.set_location(row["id"], new, new.rsplit("/", 1)[-1])
+                try:
+                    self.repos.files.set_location(row["id"], new, new.rsplit("/", 1)[-1])
+                except Exception:
+                    # Через Drive API файл уже переїхав (drive_store.move), а база
+                    # показує на старе місце: повертаємо його туди.
+                    self.store.move_back(new, old)
+                    raise
                 self.store.remove(old)
             except Exception as exc:  # noqa: BLE001 Диск, права, база: файл лишається
                 log.warning("Файл %s не перенесено в %s: %s", old, "/".join(parts), exc)
@@ -119,4 +125,7 @@ class MediaLayout:
         """Масове розкладання файлів усіх виробів. Лише адміністратор (AccessDenied)."""
         if not can_manage_users(user):
             raise AccessDenied("Розкладати файли на Диску може лише адміністратор")
+        # Перевірка до циклу: у relocate_item помилки не виходять назовні, і
+        # людину ніхто не спитав би про дозвіл Google (ui/common.guarded).
+        self.store.require_write()
         return self.relocate_items([item.id for item in self.repos.items.list()])

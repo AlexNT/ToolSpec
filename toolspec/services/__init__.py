@@ -13,7 +13,7 @@ from .exchange_rate import ExchangeRates
 from .feedback_service import FeedbackService
 from .folder_service import FolderService
 from .legacy_files import migrate_legacy_files
-from .file_store import FileStore
+from .drive_store import DriveStore, make_store
 from .media_layout import MediaLayout
 from .media_service import MediaService
 from .model_archive import ModelArchiveService
@@ -52,17 +52,20 @@ class AppServices:
 
 def build_services(database_url: str, legacy_files_dir: Path | None = None,
                    temp_dir: Path | None = None, search_path: str | None = None,
-                   files_root: Path | None = None) -> AppServices:
+                   files_root: Path | None = None,
+                   drive: DriveStore | None = None) -> AppServices:
     """legacy_files_dir: папка фото версії 1, звідки вони переносяться в базу.
     temp_dir: куди розпаковувати відео для перегляду (None: системна тимчасова).
     search_path: схема PostgreSQL, лише для тестів.
-    files_root: спільна папка для фото і відео (Google Диск). None: не задано,
-    тоді додати файл не можна, а старі файли з бази читаються як і раніше.
+    files_root: локальна копія спільної папки для фото і відео (Google Диск).
+    drive: та сама папка через Drive API, для комп'ютерів без локальної копії.
+    Якщо немає ні того, ні іншого, додати файл не можна, а старі файли з
+    бази читаються як і раніше.
     Помилки: DatabaseError, якщо базу не вдалось відкрити."""
     repos = open_database(database_url, search_path)
     if legacy_files_dir is not None:
         migrate_legacy_files(repos, legacy_files_dir)
-    store = FileStore(files_root)
+    store = make_store(files_root, drive)
     media = MediaService(repos, temp_dir, store)
     rates = ExchangeRates()
     # Розкладка файлів на Диску за деревом каталогів, спільна для виробів і каталогів.
