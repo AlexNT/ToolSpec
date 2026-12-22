@@ -5,7 +5,7 @@
 та resources/organization.json. Без них exe на іншому ПК при старті
 каже «У цій збірці немає налаштувань входу Google».
 
-Виклик: python tools/check_exe_resources.py dist/ToolSpec.exe
+Виклик: python tools/check_exe_resources.py dist/ToolSpec_v1.0.exe
 Код виходу 0, якщо все на місці, 1 якщо чогось бракує.
 """
 

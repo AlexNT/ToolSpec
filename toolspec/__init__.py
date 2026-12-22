@@ -7,4 +7,4 @@
 - ui: вікна PySide6, які звертаються лише до services.
 """
 
-__version__ = "0.1.0"
+from .version import VERSION as __version__  # номер лежить лише у version.py

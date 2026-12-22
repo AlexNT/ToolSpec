@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..services.google_auth import GoogleAuth, GoogleAuthError, GoogleIdentity
+from ..version import version_label
 
 
 class GoogleSignInDialog(QDialog):
@@ -30,7 +31,7 @@ class GoogleSignInDialog(QDialog):
         super().__init__(parent)
         self.google = google
         self.identity: GoogleIdentity | None = None
-        self.setWindowTitle("ToolSpec: вхід")
+        self.setWindowTitle(f"ToolSpec {version_label()}: вхід")
         text = message or (
             f"Увійдіть робочим акаунтом Google @{google.org.domain}. Відкриється браузер;"
             " після входу поверніться в ToolSpec."
