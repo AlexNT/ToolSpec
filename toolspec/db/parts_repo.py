@@ -19,7 +19,7 @@ from .timeutil import now_iso
 # set_model, сервіс не пропускає їх з форми (print_fields.py).
 _PART_COLUMNS = ("name", "line_type", "unit", "unit_price_cents", "url", "note", "group_id",
                  "is_printed", "print_weight_mg", "print_material", "model_file_id",
-                 "model_thumb_file_id", "kt", "print_price_g_cents")
+                 "model_thumb_file_id", "kt", "print_price_g_cents", "manufacture")
 
 
 def _with_key(values: dict) -> dict:
@@ -46,6 +46,7 @@ def _to_part(row: dict) -> CatalogPart:
         print_weight_mg=row["print_weight_mg"], print_material=row["print_material"],
         model_file_id=row["model_file_id"], model_thumb_file_id=row["model_thumb_file_id"],
         kt=row["kt"], print_price_g_cents=row["print_price_g_cents"],
+        manufacture=row["manufacture"],
     )
 
 

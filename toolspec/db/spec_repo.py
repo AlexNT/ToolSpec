@@ -10,6 +10,7 @@ _SPEC_COLUMNS = (
     "unit_price_cents", "url", "note", "to_accounting", "part_id", "unit_price_usd_e4",
     # v17: друкована деталь.
     "is_printed", "print_weight_mg", "print_material", "model_file_id", "model_thumb_file_id",
+    "manufacture",  # v20: тип виготовлення
 )
 
 

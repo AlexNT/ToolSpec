@@ -17,7 +17,8 @@ from toolspec.services.spec_service import NO_RATE_MESSAGE
 
 
 def test_schema_version():
-    assert SCHEMA_VERSION == 19
+    # v20 (тип виготовлення, 24.12.2026) іде після v19, тому не менше.
+    assert SCHEMA_VERSION >= 19
 
 
 def test_printed_price_formula():
@@ -110,7 +111,7 @@ def test_migration_v19_keeps_parts(tmp_path):
                      " VALUES ('Кронштейн', 'кронштейн', 1, 5000)")
     repos.db.close()
     repos = open_database(url)
-    assert repos.db.query_one("SELECT version FROM schema_info")["version"] == 19
+    assert repos.db.query_one("SELECT version FROM schema_info")["version"] == SCHEMA_VERSION
     [part] = repos.parts.list()
     assert (part.print_weight_mg, part.print_price_g_cents) == (5000, 0)
     repos.db.close()

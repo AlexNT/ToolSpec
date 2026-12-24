@@ -69,8 +69,8 @@ class PrintModelService:
                 self.repos.spec.set_model(line_id, None, None)
                 self.repos.files.delete_orphans()
             return
-        if not line.is_printed:
-            raise CatalogError("Модель можна додати лише до рядка з галочкою «Друкована деталь»")
+        if not line.manufacture:
+            raise CatalogError("Модель можна додати лише до рядка, у якого вибрано тип виготовлення")
         check_model(suffix, len(data))
         if thumb_png is not None:
             check_photo(".png", len(thumb_png))

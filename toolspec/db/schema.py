@@ -46,6 +46,7 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   is_printed, print_weight_mg, print_material, model_file_id,
   model_thumb_file_id (v18): друкована деталь, як у spec_lines (v17).
   kt (v18): «КТ», внутрішній номер позиції, вільний текст, може бути порожнім.
+  manufacture (v20, і в spec_lines): тип виготовлення, '' не виготовляється.
   print_price_g_cents (v19): ціна грама друку в копійках, 0 не задано; з неї
   і ваги SpecService рахує ціну рядка з друкованою позицією.
 - part_groups (v13): групи і підгрупи номенклатури, дерево довільної
@@ -85,7 +86,7 @@ import re
 from .database import POSTGRES, Database, DatabaseError
 from .part_name_keys import fill_part_name_keys
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -239,6 +240,17 @@ _MIGRATIONS = {
     19: [
         "ALTER TABLE catalog_parts ADD COLUMN print_price_g_cents INTEGER NOT NULL DEFAULT 0",
     ],
+    # v20: тип виготовлення замість галочки «Друкована деталь» (прохання
+    # Oleksii 24.12.2026): '' не виготовляється (покупна), print3d, milling,
+    # turning, laser (models.MANUFACTURE_LABELS). Записи з галочкою стають
+    # 3D друком. is_printed лишається і далі дорівнює manufacture = 'print3d'
+    # (print_fields.py), бо на ньому тримаються вага, пластик і ціна грама.
+    20: [
+        "ALTER TABLE spec_lines ADD COLUMN manufacture VARCHAR(16) NOT NULL DEFAULT ''",
+        "ALTER TABLE catalog_parts ADD COLUMN manufacture VARCHAR(16) NOT NULL DEFAULT ''",
+        "UPDATE spec_lines SET manufacture = 'print3d' WHERE is_printed = 1",
+        "UPDATE catalog_parts SET manufacture = 'print3d' WHERE is_printed = 1",
+    ],
 }
 
 _TABLES = [
@@ -346,7 +358,8 @@ _TABLES = [
         model_file_id INTEGER,
         model_thumb_file_id INTEGER,
         kt VARCHAR(60) NOT NULL DEFAULT '',
-        print_price_g_cents INTEGER NOT NULL DEFAULT 0
+        print_price_g_cents INTEGER NOT NULL DEFAULT 0,
+        manufacture VARCHAR(16) NOT NULL DEFAULT ''
     )
     """,
     """
@@ -370,7 +383,8 @@ _TABLES = [
         print_weight_mg INTEGER NOT NULL DEFAULT 0,
         print_material VARCHAR(100) NOT NULL DEFAULT '',
         model_file_id INTEGER,
-        model_thumb_file_id INTEGER
+        model_thumb_file_id INTEGER,
+        manufacture VARCHAR(16) NOT NULL DEFAULT ''
     )
     """,
     """

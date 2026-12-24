@@ -30,7 +30,9 @@ spec_thumbs.py; без фото чи з недоступним файлом кл
 Подвійний клік по мініатюрі (21.12.2026) збільшує її, а для друкованої
 деталі з моделлю показує велику 3D-модель з поворотом (zoom_view.py).
 
-Друковані деталі (v17, 21.12.2026, прохання Oleksii): колонка «Друк» з
+Колонка «Виготовлення» (v20, 24.12.2026, до того «Друк»): тип виготовлення,
+для 3D друку ще пластик і вага («3D друк, PETG, 12,5 г»). Далі про v17:
+друковані деталі (21.12.2026, прохання Oleksii), колонка з
 пластиком і вагою («PETG, 12,5 г») показується, лише якщо у виробі є такі
 рядки. Мініатюра 3D-моделі йде в колонку «Фото», коли іншого фото в рядку
 немає (spec_thumbs.py). З 21.12.2026 друк у діалозі рядка не правиться:
@@ -68,12 +70,12 @@ from .table_fit import fit_columns
 from .zoom_view import open_zoom
 
 _HEADERS = ["№", "Фото", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
-            "Ціна, $", "Бухг.", "Друк", "Посилання", "Примітка"]
+            "Ціна, $", "Бухг.", "Виготовлення", "Посилання", "Примітка"]
 _PHOTO_COL = _HEADERS.index("Фото")
 _DESIGNATION_COL = _HEADERS.index("Позначення")
 _NAME_COL = _HEADERS.index("Назва")
 _URL_COL = _HEADERS.index("Посилання")
-_PRINT_COL = _HEADERS.index("Друк")
+_PRINT_COL = _HEADERS.index("Виготовлення")
 # Що пишеться в клітинці замість повної адреси.
 LINK_CAPTION = "Посилання"
 
@@ -181,7 +183,7 @@ class SpecTab(QWidget):
                 str(line.position), "", line.designation, line.name,
                 _qty(line.quantity), line.unit, format_money(line.unit_price_uah_cents(rate)),
                 format_money(line.total_uah_cents(rate)), format_usd(line.unit_price_usd_e4),
-                "так" if line.to_accounting else "-", line.print_summary,
+                "так" if line.to_accounting else "-", line.manufacture_summary,
                 LINK_CAPTION if line.url else "", line.note,
             ]
             for col, text in enumerate(values):
@@ -204,8 +206,9 @@ class SpecTab(QWidget):
                 url_cell.setToolTip(line.url)
         # «Позначення»: лише для старих рядків, де воно заповнене.
         self.table.setColumnHidden(_DESIGNATION_COL, not any(line.designation for line in lines))
-        # «Друк» (v17): лише коли у виробі є друковані деталі.
-        self.table.setColumnHidden(_PRINT_COL, not any(line.is_printed for line in lines))
+        # «Виготовлення» (v17 «Друк», з v20 будь-який тип): лише коли у виробі
+        # є деталі, що виготовляються.
+        self.table.setColumnHidden(_PRINT_COL, not any(line.manufacture for line in lines))
         # За вмістом підігналась би і колонка фото: їй стала ширина.
         fit_columns(self.table, fixed={_PHOTO_COL: THUMB_W + 8})
         totals = [line.total_uah_cents(rate) for line in lines]

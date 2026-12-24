@@ -31,7 +31,7 @@ from .spec_thumbs import THUMB_H, THUMB_W, SpecThumbs
 from .table_fit import fit_columns, grow_after_show
 from .zoom_view import on_double_click, open_zoom
 
-HEADERS = ["Фото", "Назва", "КТ", "Група", "Друк"]
+HEADERS = ["Фото", "Назва", "КТ", "Група", "Виготовлення"]
 _PHOTO_COL = HEADERS.index("Фото")
 _NAME_COL = HEADERS.index("Назва")
 
@@ -108,7 +108,7 @@ class PartPickerDialog(QDialog):
         self.table.setRowCount(len(self.parts))
         for row, part in enumerate(self.parts):
             values = ("", part.name, part.kt, self.group_paths.get(part.group_id, ""),
-                      part.print_summary)
+                      part.manufacture_summary)
             for col, text in enumerate(values):
                 cell = QTableWidgetItem(text)
                 cell.setData(Qt.ItemDataRole.UserRole, part.id)

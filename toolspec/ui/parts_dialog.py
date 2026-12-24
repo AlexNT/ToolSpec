@@ -70,7 +70,7 @@ class PartEditDialog(_FormDialog):
                  parent=None, groups: list[tuple[int, str]] | None = None,
                  group_id: int | None = None, session: Session | None = None,
                  print_source: CatalogPart | None = None):
-        """session: потрібна блоку «Друкована деталь» (читання моделі з папки);
+        """session: потрібна блоку «Виготовлення» (читання моделі з папки);
         без неї (старі тести) блоку немає. print_source: позиція, чиї поля
         друку показати, якщо це не part (копія показує поля джерела)."""
         super().__init__("Позиція номенклатури", parent)
@@ -95,7 +95,7 @@ class PartEditDialog(_FormDialog):
         self.print_box: PrintPartBox | None = None
         if session is not None:
             self.print_box = PrintPartBox(session, print_source or part)
-            self.form.addRow("Друк", self.print_box)
+            self.form.addRow("Виготовлення", self.print_box)
 
     def values(self) -> dict:
         values = {"name": self.name_edit.text(), "kt": self.kt_edit.text(),
@@ -211,8 +211,9 @@ def copy_part(session: Session, parent, source: CatalogPart,
     return _after_create(session, parent, part, dialog)
 
 
-# «КТ» і «Друк» (v18) в кінці, щоб не зсувати колонки, на які спираються тести.
-_HEADERS = ["Назва", "Група", "Фото", "Стан", "Вніс", "КТ", "Друк"]
+# «КТ» і «Друк» (v18, з v20 «Виготовлення») в кінці, щоб не зсувати колонки,
+# на які спираються тести.
+_HEADERS = ["Назва", "Група", "Фото", "Стан", "Вніс", "КТ", "Виготовлення"]
 _PHOTO_COL = _HEADERS.index("Фото")
 
 
@@ -308,7 +309,7 @@ class PartsDialog(QDialog):
                 part.name, self.group_paths.get(part.group_id, ""),
                 "так" if part.photo_file_id is not None else "-",
                 PART_STATUS_LABELS.get(part.status, part.status), part.proposer_login,
-                part.kt, part.print_summary,
+                part.kt, part.manufacture_summary,
             )
             for col, text in enumerate(values):
                 cell = QTableWidgetItem(text)

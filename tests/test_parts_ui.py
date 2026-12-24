@@ -193,7 +193,7 @@ def test_parts_dialog_shows_photo_column_and_preview(qapp, services, admin):
     dialog = PartsDialog(Session(services, admin))
     headers = [dialog.table.horizontalHeaderItem(c).text()
                for c in range(dialog.table.columnCount())]
-    assert headers == ["Назва", "Група", "Фото", "Стан", "Вніс", "КТ", "Друк"]  # КТ і Друк з v18
+    assert headers == ["Назва", "Група", "Фото", "Стан", "Вніс", "КТ", "Виготовлення"]  # КТ і Друк з v18, з v20 «Виготовлення»
     assert [dialog.table.item(r, 2).text() for r in range(2)] == ["так", "-"]
     dialog.table.selectRow(0)
     assert not dialog.preview.pixmap().isNull()

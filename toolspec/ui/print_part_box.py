@@ -1,4 +1,12 @@
-"""Блок «Друкована деталь» у формі позиції номенклатури.
+"""Блок «Виготовлення» у формі позиції номенклатури.
+
+З 24.12.2026 (схема v20, прохання Oleksii) замість галочки «Друкована
+деталь» список типу виготовлення: «Не виготовляється», 3D друк,
+фрезування, точіння, лазерна різка (models.MANUFACTURE_LABELS). Вага,
+ціна грама і пластик видно лише для 3D друку, файл моделі для будь-якого
+типу. Ім'я класу і модуля лишилось від друкованої деталі.
+
+Історія блоку нижче.
 
 Прохання Oleksii (21.12.2026): галочка «Друкована деталь», а коли вона
 стоїть, поля ваги деталі, пластику і файл 3D-моделі STL чи STEP. Мініатюра
@@ -15,8 +23,8 @@ CatalogPart: поля друку в них однакові, читання фа
 отримує id, а модель прикріплюється вже до неї (parts_dialog._apply_model,
 PartsService.set_model).
 
-Знята галочка ховає поля; після збереження сервіс очищає вагу, пластик і
-посилання на модель (services/print_fields.py).
+Тип «Не виготовляється» ховає поля (до v20 так робила знята галочка);
+після збереження сервіс очищає вагу, пластик і посилання на модель (services/print_fields.py).
 
 Перегляд моделі (21.12.2026, прохання Oleksii): замість картинки 160x120
 вікно 400x300 з поворотом мишею, стандартними ракурсами, стилем і
@@ -40,12 +48,12 @@ from pathlib import Path
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
     QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
 from ..models import (
-    MAX_PRINT_PRICE_G_CENTS, MAX_PRINT_WEIGHT_MG, PRINT_MATERIALS, PrintedFields, format_money,
+    MANUFACTURE_LABELS, MANUFACTURE_PRINT, MAX_PRINT_PRICE_G_CENTS, MAX_PRINT_WEIGHT_MG, PRINT_MATERIALS, PrintedFields, format_money,
     printed_price_cents,
 )
 from ..services.media_limits import check_model, read_checked
@@ -57,7 +65,7 @@ MODEL_FILTER = "3D-моделі (*.stl *.step *.stp);;Усі файли (*)"
 
 
 class PrintPartBox(QWidget):
-    """Галочка і поля друкованої деталі.
+    """Тип виготовлення і поля деталі: вага, пластик і ціна для 3D друку, модель.
 
     line: рядок специфікації або позиція номенклатури, що редагується
     (None для нового). Ім'я параметра лишилось від v17.
@@ -77,8 +85,12 @@ class PrintPartBox(QWidget):
         self._saved: tuple[bytes, str] | None = None
         self._view_dirty = False
 
-        self.check = QCheckBox("Друкована деталь")
-        self.check.setChecked(bool(line and line.is_printed))
+        # Тип виготовлення (v20): дані пунктів це коди з MANUFACTURE_LABELS.
+        self.manufacture_combo = QComboBox()
+        for code, label in MANUFACTURE_LABELS.items():
+            self.manufacture_combo.addItem(label, code)
+        index = self.manufacture_combo.findData(getattr(line, "manufacture", "") if line else "")
+        self.manufacture_combo.setCurrentIndex(max(index, 0))
 
         self.weight_spin = QDoubleSpinBox()
         self.weight_spin.setDecimals(1)
@@ -129,13 +141,17 @@ class PrintPartBox(QWidget):
         form.addRow("Ціна деталі", self.cost_label)
         form.addRow("Пластик", self.material_combo)
         form.addRow("Модель STL/STEP", model_row)
+        self._form = form
+        # Рядки, що мають сенс лише для 3D друку.
+        self._print_rows = (self.weight_spin, self.price_spin, self.cost_label,
+                            self.material_combo)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.check)
+        layout.addWidget(self.manufacture_combo)
         layout.addWidget(self.details)
 
-        self.check.toggled.connect(self._on_toggled)
+        self.manufacture_combo.currentIndexChanged.connect(self._on_manufacture_changed)
         self.weight_spin.valueChanged.connect(self._update_cost)
         self.price_spin.valueChanged.connect(self._update_cost)
         self._update_cost()
@@ -144,12 +160,22 @@ class PrintPartBox(QWidget):
         self.open_btn.clicked.connect(self._open)
         self.viewer.view_changed.connect(self._on_view_changed)
         self._show_saved_model()
-        self._on_toggled(self.check.isChecked())
+        self._on_manufacture_changed()
 
     # ---- стан ----
 
-    def _on_toggled(self, checked: bool) -> None:
-        self.details.setVisible(checked)
+    def manufacture(self) -> str:
+        """Код вибраного типу виготовлення; '' не виготовляється."""
+        return self.manufacture_combo.currentData() or ""
+
+    def is_print(self) -> bool:
+        return self.manufacture() == MANUFACTURE_PRINT
+
+    def _on_manufacture_changed(self, *_args) -> None:
+        """Показує модель для будь-якого типу, а вагу, ціну й пластик лише для 3D друку."""
+        self.details.setVisible(bool(self.manufacture()))
+        for widget in self._print_rows:
+            self._form.setRowVisible(widget, self.is_print())
         window = self.window()
         if window is not self:
             # Висота під показані чи сховані поля; ширину не зменшуємо, бо
@@ -289,11 +315,15 @@ class PrintPartBox(QWidget):
     # ---- результат ----
 
     def values(self) -> dict:
-        """Поля друкованої деталі для SpecService чи PartsService (вага в міліграмах)."""
-        if not self.check.isChecked():
-            return {"is_printed": False}
+        """Поля виготовлення для SpecService чи PartsService (вага в міліграмах).
+
+        Поля друку йдуть лише для 3D друку; для інших типів сервіс їх
+        очищає сам (print_fields.py).
+        """
+        if not self.is_print():
+            return {"manufacture": self.manufacture()}
         return {
-            "is_printed": True,
+            "manufacture": MANUFACTURE_PRINT,
             "print_weight_mg": round(self.weight_spin.value() * 1000),
             "print_material": self.material_combo.currentText().strip(),
             "print_price_g_cents": self._price_g_cents(),
@@ -305,10 +335,10 @@ class PrintPartBox(QWidget):
         (вміст, розширення, PNG або None): поставити модель з мініатюрою,
         намальованою зараз з ракурсом і виглядом вікна перегляду. (None, "",
         None): прибрати. Збережену модель, яку лише повернули, повертає
-        знову з новою мініатюрою. Без галочки нічого: сервіс сам від'єднує
-        модель від недрукованої деталі.
+        знову з новою мініатюрою. Без типу виготовлення нічого: сервіс сам
+        від'єднує модель від деталі, що не виготовляється.
         """
-        if not self.check.isChecked():
+        if not self.manufacture():
             return None
         if self._change is not None:
             data, suffix, _thumb = self._change

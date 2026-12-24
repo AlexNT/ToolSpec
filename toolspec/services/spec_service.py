@@ -92,7 +92,7 @@ class SpecService:
         if "unit_price_cents" in fields and int(fields["unit_price_cents"]) < 0:
             raise CatalogError("Ціна не може бути від'ємною")
         validate_print_fields(fields)
-        if part is not None and part.is_printed:
+        if part is not None and part.manufacture:
             _take_print_from_part(fields, part)
         self._convert_price(fields)
         if "line_type" in fields and fields["line_type"] not in LINE_TYPE_LABELS:
@@ -174,7 +174,7 @@ class SpecService:
             self.repos.spec.update_line(line_id, **fields)
             if (line.model_file_id is not None and "model_file_id" in fields
                     and fields["model_file_id"] != line.model_file_id):
-                # Галочку «друкована» зняли або рядок узяв модель з позиції:
+                # Тип виготовлення прибрали або рядок узяв модель з позиції:
                 # стара модель від'єднана, запис files без посилань
                 # прибирається (сам файл у папці лишається).
                 self.repos.files.delete_orphans()
@@ -203,6 +203,7 @@ class SpecService:
             # v17: друкована деталь. Модель і мініатюра не копіюються файлом:
             # нова копія рядка посилається на ті самі files.id (як копія
             # позиції номенклатури посилається на те саме фото).
+            "manufacture": line.manufacture,
             "is_printed": bool(line.is_printed), "print_weight_mg": line.print_weight_mg,
             "print_material": line.print_material, "model_file_id": line.model_file_id,
             "model_thumb_file_id": line.model_thumb_file_id,
@@ -229,7 +230,7 @@ class SpecService:
         require_revision_editable(self.repos, user, revision_id)
         allowed = {"part_id", "quantity", "unit", "url", "note", "to_accounting",
                    "line_type", "price_usd_e4", "unit_price_cents",
-                   "is_printed", "print_weight_mg", "print_material"}
+                   "manufacture", "is_printed", "print_weight_mg", "print_material"}
         prepared, skipped = [], []
         for source in lines:
             part_id = source.get("part_id")
@@ -239,7 +240,7 @@ class SpecService:
                 continue
             fields = {k: v for k, v in source.items() if k in allowed}
             fields = self._validate_line(fields)
-            if fields.get("is_printed"):
+            if fields.get("manufacture"):
                 # Модель з буфера лише тоді, коли такий запис files ще є: буфер
                 # міг пролежати, поки файл прибрали як непотрібний.
                 for key in ("model_file_id", "model_thumb_file_id"):
@@ -266,6 +267,9 @@ class SpecService:
 def _take_print_from_part(fields: dict, part: CatalogPart) -> None:
     """Рядок з друкованою позицією переймає її друк (v18, 21.12.2026).
 
+    З v20 так само для будь-якого типу виготовлення: рядок бере тип, а
+    вагу, пластик і ціну з ваги лише в 3D друку (у решти вони порожні).
+
     У діалозі рядка блоку «Друкована деталь» немає (прохання Oleksii), друк
     задається лише в номенклатурі. Тому при кожному збереженні рядка з
     такою позицією в нього пишуться галочка, вага, пластик і посилання на
@@ -287,7 +291,8 @@ def _take_print_from_part(fields: dict, part: CatalogPart) -> None:
             fields.pop(key, None)
         fields["price_uah_cents"] = price
     fields.update(
-        is_printed=1, print_weight_mg=part.print_weight_mg,
+        manufacture=part.manufacture, is_printed=1 if part.is_printed else 0,
+        print_weight_mg=part.print_weight_mg,
         print_material=part.print_material, model_file_id=part.model_file_id,
         model_thumb_file_id=part.model_thumb_file_id,
     )

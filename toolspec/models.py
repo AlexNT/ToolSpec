@@ -44,6 +44,19 @@ LINE_TYPE_LABELS = {
     "material": "Матеріал",
 }
 
+# Тип виготовлення деталі (v20, прохання Oleksii 24.12.2026), замість
+# галочки «Друкована деталь». Порожній код: деталь не виготовляється
+# (покупна). Вага, пластик і ціна грама мають сенс лише для 3D друку, файл
+# моделі можна прикріпити до будь-якого типу.
+MANUFACTURE_PRINT = "print3d"
+MANUFACTURE_LABELS = {
+    "": "Не виготовляється",
+    MANUFACTURE_PRINT: "3D друк",
+    "milling": "Фрезування",
+    "turning": "Точіння",
+    "laser": "Лазерна різка",
+}
+
 # Пластики для друкованої деталі (v17): лише підказка у випадному списку,
 # поле вільне, можна вписати будь-який інший матеріал.
 PRINT_MATERIALS = ("PLA", "PETG", "ABS", "ASA", "TPU", "PA (нейлон)", "PC", "Смола")
@@ -194,7 +207,7 @@ class Component:
 class PrintedFields:
     """Спільне для рядка специфікації (v17) і позиції номенклатури (v18):
     обидва мають поля is_printed, print_weight_mg, print_material,
-    model_file_id і model_thumb_file_id. Клас не dataclass, лише дає
+    model_file_id, model_thumb_file_id і з v20 manufacture. Клас не dataclass, лише дає
     властивість, тому порядок полів у нащадках не змінюється."""
 
     @property
@@ -212,6 +225,21 @@ class PrintedFields:
         if price_g:
             parts.append(f"{format_money(price_g)} грн/г")
         return ", ".join(parts) or "так"
+
+    @property
+    def manufacture_label(self) -> str:
+        """Підпис типу виготовлення («Фрезування»); порожньо, якщо не виготовляється."""
+        return MANUFACTURE_LABELS.get(self.manufacture, self.manufacture) if self.manufacture else ""
+
+    @property
+    def manufacture_summary(self) -> str:
+        """Для таблиць і звіту (v20): «Точіння» або «3D друк, PETG, 12,5 г»."""
+        if not self.manufacture:
+            return ""
+        details = self.print_summary if self.manufacture == MANUFACTURE_PRINT else ""
+        if details and details != "так":
+            return f"{self.manufacture_label}, {details}"
+        return self.manufacture_label
 
 
 @dataclass
@@ -241,6 +269,8 @@ class SpecLine(PrintedFields):
     print_material: str = ""
     model_file_id: int | None = None
     model_thumb_file_id: int | None = None
+    # Тип виготовлення (v20): код з MANUFACTURE_LABELS, '' не виготовляється.
+    manufacture: str = ""
 
     @property
     def is_usd(self) -> bool:
@@ -313,6 +343,8 @@ class CatalogPart(PrintedFields):
     kt: str = ""  # «КТ», внутрішній номер позиції (v18), вільний текст
     # Ціна грама друку в копійках (v19, прохання Oleksii 22.12.2026), 0: не задано.
     print_price_g_cents: int = 0
+    # Тип виготовлення (v20): код з MANUFACTURE_LABELS, '' не виготовляється.
+    manufacture: str = ""
 
     @property
     def is_pending(self) -> bool:

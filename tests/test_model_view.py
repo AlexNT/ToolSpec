@@ -103,7 +103,7 @@ def _dialog(services, admin, part=None):
 def test_new_model_thumb_uses_chosen_look(qapp, services, admin):
     dialog = _dialog(services, admin)
     box = dialog.print_box
-    box.check.setChecked(True)
+    box.manufacture_combo.setCurrentIndex(box.manufacture_combo.findData("print3d"))
     assert not box.view_panel.style_combo.isEnabled()
     box.load_file(DATA / "plate_ascii.stl")
     assert box.view_panel.style_combo.isEnabled()

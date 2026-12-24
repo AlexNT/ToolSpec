@@ -201,6 +201,7 @@ class PartsService:
             "line_type": source.line_type, "unit": source.unit,
             "unit_price_cents": source.unit_price_cents, "url": source.url,
             "note": source.note, "group_id": source.group_id,
+            "manufacture": source.manufacture,
             "is_printed": source.is_printed, "print_weight_mg": source.print_weight_mg,
             "print_material": source.print_material,
             "print_price_g_cents": source.print_price_g_cents,
@@ -214,7 +215,7 @@ class PartsService:
             new_id = self.repos.parts.add(status, user.id, **values)
             if source.photo_file_id is not None:
                 self.repos.parts.set_photo(new_id, source.photo_file_id)
-            if values.get("is_printed") and source.model_file_id is not None:
+            if values.get("manufacture") and source.model_file_id is not None:
                 # Модель, як і фото, спільна з джерелом: той самий рядок files.
                 self.repos.parts.set_model(new_id, source.model_file_id,
                                            source.model_thumb_file_id)
@@ -238,8 +239,8 @@ class PartsService:
             self.repos.parts.update(part_id, **values)
             if "name" in values and values["name"] != part.name:
                 self.repos.parts.rename_in_spec(part_id, values["name"])
-            if part.model_file_id is not None and values.get("is_printed") == 0:
-                # Галочку «друкована» зняли: модель від'єднано від позиції.
+            if part.model_file_id is not None and values.get("manufacture") == "":
+                # Тип виготовлення прибрали: модель від'єднано від позиції.
                 self.repos.files.delete_orphans()
 
     def delete(self, user: User, part_id: int) -> None:
@@ -308,9 +309,9 @@ class PartsService:
                 self.repos.parts.set_model(part_id, None, None)
                 self.repos.files.delete_orphans()
             return
-        if not part.is_printed:
+        if not part.manufacture:
             raise CatalogError(
-                "Модель можна додати лише до позиції з галочкою «Друкована деталь»")
+                "Модель можна додати лише до позиції, у якої вибрано тип виготовлення")
         check_model(suffix, len(data))
         if thumb_png is not None:
             check_photo(".png", len(thumb_png))
@@ -366,8 +367,8 @@ def _unique_name(values: dict):
 def _validate_price_per_gram(values: dict) -> None:
     """Ціна грама друку (v19): ціле число копійок від 0 до MAX_PRINT_PRICE_G_CENTS.
 
-    Знята галочка «Друкована деталь» обнуляє ціну разом з вагою і пластиком
-    (validate_print_fields уже поставив is_printed=0), щоб ціна рядка
+    Тип виготовлення, відмінний від 3D друку (v20), обнуляє ціну разом з
+    вагою і пластиком (validate_print_fields уже поставив is_printed=0), щоб ціна рядка
     більше не рахувалась з ваги. У spec_lines цієї колонки немає, тому
     перевірка тут, а не в спільному print_fields.py.
     """

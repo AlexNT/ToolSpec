@@ -181,8 +181,9 @@ class ReportService:
 
 
 def _note_with_print(line: SpecLine) -> str:
-    """Примітка рядка, а для друкованої деталі (v17) ще й «Друк: PETG, 12,5 г»."""
-    if not line.is_printed:
+    """Примітка рядка, а для деталі, що виготовляється (v20), ще й
+    «Виготовлення: 3D друк, PETG, 12,5 г» чи «Виготовлення: Точіння»."""
+    if not line.manufacture:
         return line.note
-    printed = f"Друк: {line.print_summary}"
+    printed = f"Виготовлення: {line.manufacture_summary}"
     return f"{line.note}; {printed}" if line.note else printed

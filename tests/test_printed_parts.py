@@ -129,7 +129,7 @@ def test_model_saved_with_thumbnail_in_item_folder(services, admin, line_setup, 
 
 def test_model_needs_printed_line(services, admin, line_setup, part):
     plain = services.spec.add_line(admin, line_setup["rev"].id, part_id=part("Гвинт"))
-    with pytest.raises(CatalogError, match="Друкована деталь"):
+    with pytest.raises(CatalogError, match="тип виготовлення"):
         services.print_models.set_model(admin, plain, TETRA, ".stl")
 
 
@@ -187,7 +187,7 @@ def test_copy_paste_keeps_printed_fields(services, admin, line_setup):
 
 def test_report_note_mentions_print(services, line_setup):
     report = services.reports.build(line_setup["item"].id, full=False)
-    assert report.lines[0].note == "Друк: PETG CF, 12,5 г"
+    assert report.lines[0].note == "Виготовлення: 3D друк, PETG CF, 12,5 г"
 
 
 def test_migration_v17_marks_lines_not_printed(tmp_path):

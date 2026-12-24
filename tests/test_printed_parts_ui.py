@@ -59,7 +59,7 @@ def test_box_load_bad_model_keeps_file_without_thumb(qapp, services, admin, tmp_
     bad.write_bytes(b"this is not an stl")
     dialog = PartEditDialog(session=Session(services, admin))  # тримаємо, інакше Qt видалить блок
     box = dialog.print_box
-    box.check.setChecked(True)
+    box.manufacture_combo.setCurrentIndex(box.manufacture_combo.findData("print3d"))
     box.load_file(bad)
     data, suffix, thumb = box.model_change()
     assert (data, suffix, thumb) == (b"this is not an stl", ".stl", None)
@@ -77,7 +77,7 @@ def test_printed_part_line_through_tab(qapp, services, admin, no_boxes, monkeypa
     rev = services.catalog.current_revision(item.id)
     tab = SpecTab(Session(services, admin))
     tab.show_revision(rev.id, True)
-    assert tab.table.isColumnHidden(_HEADERS.index("Друк"))
+    assert tab.table.isColumnHidden(_HEADERS.index("Виготовлення"))
 
     def fill(dialog):
         dialog.name_combo.setCurrentIndex(0)
@@ -88,8 +88,8 @@ def test_printed_part_line_through_tab(qapp, services, admin, no_boxes, monkeypa
     assert no_boxes == []
     [line] = services.spec.list_lines(rev.id)
     assert line.model_file_id == services.parts.get(printed.id).model_file_id
-    print_col = _HEADERS.index("Друк")
+    print_col = _HEADERS.index("Виготовлення")
     assert not tab.table.isColumnHidden(print_col)
-    assert tab.table.item(0, print_col).text() == "PLA, 3 г"
+    assert tab.table.item(0, print_col).text() == "3D друк, PLA, 3 г"
     # Мініатюра моделі в колонці «Фото»: фото позиції немає, а модель є.
     assert tab.table.item(0, _PHOTO_COL).data(Qt.ItemDataRole.DecorationRole) is not None

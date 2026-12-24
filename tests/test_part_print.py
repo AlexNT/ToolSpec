@@ -63,7 +63,7 @@ def test_part_model_in_parts_folder(services, admin, tmp_path):
 
 def test_part_model_refused(services, admin, designer):
     plain = services.parts.propose(admin, name="Гвинт")
-    with pytest.raises(CatalogError, match="Друкована деталь"):
+    with pytest.raises(CatalogError, match="тип виготовлення"):
         services.parts.set_model(admin, plain.id, STEP, ".step")
     printed = services.parts.propose(admin, name="Кронштейн", is_printed=True)
     with pytest.raises(MediaError):
@@ -153,11 +153,11 @@ def test_part_dialog_with_print_block(qapp, services, admin, no_boxes, monkeypat
     def fill(dialog):
         labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
                   for i in range(dialog.form.rowCount())]
-        assert labels == ["Назва", "КТ", "Група", "Фото", "Друк"]
+        assert labels == ["Назва", "КТ", "Група", "Фото", "Виготовлення"]
         dialog.name_edit.setText("Кронштейн")
         dialog.kt_edit.setText("КТ-77")
         box = dialog.print_box
-        box.check.setChecked(True)
+        box.manufacture_combo.setCurrentIndex(box.manufacture_combo.findData("print3d"))
         box.weight_spin.setValue(4.5)
         box.material_combo.setEditText("PETG")
         box.load_file(DATA / "plate.step")
@@ -173,7 +173,7 @@ def test_part_dialog_with_print_block(qapp, services, admin, no_boxes, monkeypat
     headers = [window.table.horizontalHeaderItem(c).text()
                for c in range(window.table.columnCount())]
     assert window.table.item(0, headers.index("КТ")).text() == "КТ-77"
-    assert window.table.item(0, headers.index("Друк")).text() == "PETG, 4,5 г"
+    assert window.table.item(0, headers.index("Виготовлення")).text() == "3D друк, PETG, 4,5 г"
     # Пошук знаходить позицію і за КТ.
     services.parts.propose(admin, name="Гвинт")
     window._fill()
@@ -186,7 +186,7 @@ def test_part_dialog_with_print_block(qapp, services, admin, no_boxes, monkeypat
 
     def uncheck(dialog):
         assert dialog.print_box.file_label.text() == "Кронштейн_1.step"
-        dialog.print_box.check.setChecked(False)
+        dialog.print_box.manufacture_combo.setCurrentIndex(0)  # «Не виготовляється»
         return True
 
     monkeypatch.setattr(PartEditDialog, "exec", uncheck)
