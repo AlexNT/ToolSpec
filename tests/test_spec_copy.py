@@ -196,7 +196,7 @@ def test_context_menu_copy_and_paste(qapp, services, designer, part, monkeypatch
     sel.select(tab.table.model().index(0, 0), flags)
     actions.update_actions()
     assert actions.copy_selected.isEnabled()
-    assert not actions.copy_part.isEnabled()  # вікно нової позиції лише для одного рядка
+    assert not actions.copy_row.isEnabled()  # діалог копії лише для одного рядка
     assert actions.copy() == 2
     mime = QApplication.clipboard().mimeData()
     assert mime.hasFormat(MIME_TYPE)
@@ -306,88 +306,133 @@ def test_mouse_selected_row_is_copied(qapp, services, designer, part):
     QApplication.clipboard().clear()
 
 
-# ---- «Копіювати позицію...»: вікно нової позиції номенклатури ----
+# ---- «Копіювати позицію...»: діалог рядка, заповнений даними вибраного (28.12.2026) ----
 
-def _fake_dialog(monkeypatch, name=None, accept=True):
-    """Підміняє exec форми позиції: без дисплея модальне вікно зависло б.
+def _fake_dialog(monkeypatch, change=None, accept=True):
+    """Підміняє exec діалогу рядка: без дисплея модальне вікно зависло б.
 
-    Записує, з чим форма відкрилась, і за потреби міняє назву перед «OK».
+    Записує, з чим діалог відкрився; change(dialog) править поля перед «Зберегти».
     """
-    from toolspec.ui.parts_dialog import PartEditDialog
+    from toolspec.ui.spec_line_dialog import SpecLineDialog
     seen = {}
 
     def fake_exec(dialog):
-        seen["name"] = dialog.name_edit.text()
-        seen["group"] = dialog.group_combo.currentData()
-        # Кнопка «Прибрати фото» активна, лише коли форма отримала байти фото.
-        seen["has_photo"] = dialog.photo_box.clear_btn.isEnabled()
-        seen["title"] = dialog.windowTitle()
-        if name is not None:
-            dialog.name_edit.setText(name)
+        seen.update(dialog.values(), title=dialog.windowTitle(),
+                    name=dialog.name_combo.currentText())
+        if change is not None:
+            change(dialog)
         return accept
 
-    monkeypatch.setattr(PartEditDialog, "exec", fake_exec)
+    monkeypatch.setattr(SpecLineDialog, "exec", fake_exec)
     return seen
 
 
-def test_copy_position_opens_prefilled_part_dialog(qapp, services, admin, photo_file,
-                                                   monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
-    group = services.part_groups.create(admin, "Кріплення")
-    source = services.parts.propose(admin, name="Гвинт М3x10 DIN 912", group_id=group)
-    services.parts.set_photo(admin, source.id, photo_file.read_bytes(), ".png")
-    _, rev = _item_rev(services, admin)
-    services.spec.add_line(admin, rev.id, part_id=source.id, quantity=10, price_usd_e4=305,
-                           note="нерж.", url="https://example.com/m3x10")
-    services.parts.update(admin, source.id, url="https://example.com/p", unit_price_cents=150)
-    seen = _fake_dialog(monkeypatch, name="Гвинт М3x8 DIN 912")
+def test_copy_position_opens_prefilled_line_dialog(qapp, services, designer, part, monkeypatch):
+    services.rates.set(UsdRate(41.0, "18.12.2026"))
+    _, rev = _item_rev(services, designer)
+    services.spec.add_line(designer, rev.id, part_id=part("Гвинт М6х40"), quantity=2,
+                           price_usd_e4=1078, url="https://example.com/m6", note="нерж.",
+                           to_accounting=False)
+    services.spec.add_line(designer, rev.id, part_id=part("Шуруп"))
+    parts_before = len(services.parts.list_all())
 
-    tab = _tab(services, admin, rev.id)
+    def change(dialog):
+        dialog.quantity_spin.setValue(5)
+        dialog.note_edit.setText("цинк")
+
+    seen = _fake_dialog(monkeypatch, change)
+    tab = _tab(services, designer, rev.id)
+    changed = []
+    tab.changed.connect(lambda: changed.append(True))
     tab.table.selectRow(0)
     tab.copy_actions.update_actions()
-    assert tab.copy_actions.copy_part.isEnabled()
-    new = tab.copy_actions.copy_as_new_part()
+    assert tab.copy_actions.copy_row.isEnabled()
+    source = services.spec.list_lines(rev.id)[0]
+    tab.copy_actions.copy_row.trigger()
 
-    assert seen["name"] == "Гвинт М3x10 DIN 912 (копія)" and seen["group"] == group
-    assert seen["has_photo"] and "Гвинт М3x10 DIN 912" in seen["title"]
-    assert new.name == "Гвинт М3x8 DIN 912" and new.group_id == group
-    assert new.photo_file_id == services.parts.get(source.id).photo_file_id
-    # Посилання і ціна не переносяться (уточнення Oleksii 18.12.2026).
-    assert (new.url, new.unit_price_cents) == ("", 0)
-    # Рядок з новою позицією в кінці: кількість і примітка з вихідного, ціна 0, без посилання.
+    assert seen["name"] == "Гвинт М6х40" and seen["title"] == "Копія рядка специфікації"
+    assert (seen["quantity"], seen["price_usd_e4"], seen["url"], seen["note"],
+            seen["to_accounting"]) == (2, 1078, "https://example.com/m6", "нерж.", False)
     lines = services.spec.list_lines(rev.id)
-    assert [l.name for l in lines] == ["Гвинт М3x10 DIN 912", "Гвинт М3x8 DIN 912"]
-    assert (lines[1].quantity, lines[1].unit_price_usd_e4, lines[1].note, lines[1].url) == (
-        10, 0, "нерж.", "")
-    assert lines[0].url == "https://example.com/m3x10"  # вихідний рядок не чіпали
-    assert tab.table.rowCount() == 2
+    assert [l.name for l in lines] == ["Гвинт М6х40", "Шуруп", "Гвинт М6х40"]
+    new = lines[2]
+    assert (new.quantity, new.unit_price_usd_e4, new.url, new.note, new.to_accounting) == (
+        5, 1078, "https://example.com/m6", "цинк", False)
+    assert lines[0] == source  # вихідний рядок не змінився
+    assert len(services.parts.list_all()) == parts_before  # номенклатуру не чіпали
+    assert changed and tab.table.rowCount() == 3 and tab.table.currentRow() == 2
 
 
-def test_copy_position_cancel_and_pending(qapp, services, admin, designer, part, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-    infos = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: infos.append(a[2]))
-    item, rev = _item_rev(services, designer)
+def test_copy_position_cancel(qapp, services, designer, part, monkeypatch):
+    _, rev = _item_rev(services, designer)
     services.spec.add_line(designer, rev.id, part_id=part("Гайка М3"))
     tab = _tab(services, designer, rev.id)
     tab.table.selectRow(0)
-
-    _fake_dialog(monkeypatch, accept=False)  # «Скасувати»: нічого не створено
-    assert tab.copy_actions.copy_as_new_part() is None
-    assert len(services.parts.list_all()) == 1
-
-    # Конструктор: позиція чекає схвалення, у специфікацію її ще не взяти.
-    _fake_dialog(monkeypatch, name="Гайка М4")
-    new = tab.copy_actions.copy_as_new_part()
-    assert new.is_pending and len(services.spec.list_lines(rev.id)) == 1
-    assert infos and "схвалення" in infos[-1]
+    _fake_dialog(monkeypatch, accept=False)
+    assert tab.copy_actions.copy_line() is None
+    assert len(services.spec.list_lines(rev.id)) == 1
 
 
-def test_copy_position_disabled_for_viewer(qapp, services, admin, viewer, part):
-    _, rev = _item_rev(services, admin)
-    services.spec.add_line(admin, rev.id, part_id=part("Гвинт"))
-    tab = _tab(services, viewer, rev.id, editable=False)
+def test_copy_position_disabled_without_rights(qapp, services, admin, designer, viewer, part,
+                                               monkeypatch):
+    """«Перегляд» і закритий виріб: пункт вимкнений, сервіс теж відмовляє."""
+    item, rev = _item_rev(services, designer)
+    line_id = services.spec.add_line(designer, rev.id, part_id=part("Гвинт"))
+    services.catalog.set_edit_locked(admin, item.id, True)
+    _fake_dialog(monkeypatch)
+    for user in (viewer, designer):
+        tab = _tab(services, user, rev.id, editable=False)
+        tab.table.selectRow(0)
+        tab.copy_actions.update_actions()
+        assert not tab.copy_actions.copy_row.isEnabled()
+        assert tab.copy_actions.copy_line() is None
+        with pytest.raises((AccessDenied, CatalogError)):
+            services.spec.copy_line(user, line_id, part_id=part("Гвинт"), quantity=1)
+    assert len(services.spec.list_lines(rev.id)) == 1
+
+
+def test_copy_position_keeps_legacy_uah_price(qapp, services, designer, part, monkeypatch):
+    """Стара гривнева ціна в діалозі не передається, але в копії не губиться."""
+    _, rev = _item_rev(services, designer)
+    services.spec.add_line(designer, rev.id, part_id=part("Гайка"), unit_price_cents=135)
+    _fake_dialog(monkeypatch)
+    tab = _tab(services, designer, rev.id)
     tab.table.selectRow(0)
-    tab.copy_actions.update_actions()
-    assert not tab.copy_actions.copy_part.isEnabled()
+    assert tab.copy_actions.copy_line()
+    new = services.spec.list_lines(rev.id)[1]
+    assert new.unit_price_usd_e4 is None and new.unit_price_cents == 135
+
+
+def test_copy_position_outside_catalog_needs_part(qapp, services, designer, part, monkeypatch):
+    """Рядок без позиції: діалог копії не закривається, поки її не вибрано."""
+    from PySide6.QtWidgets import QMessageBox
+    from toolspec.ui.common import Session
+    from toolspec.ui.spec_line_dialog import SpecLineDialog
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a[2]))
+    part_id = part("Гвинт")
+    _, rev = _item_rev(services, designer)
+    line_id = services.repos.spec.add_line(rev.id, name="Старий дріт", unit="бухта")
+    dialog = SpecLineDialog(Session(services, designer), services.spec.get_line(line_id),
+                            copy=True)
+    assert dialog.name_combo.currentText() == "Старий дріт"
+    dialog.accept()
+    assert warnings and "Старий дріт" in warnings[0] and not dialog.result()
+    dialog.select_part(part_id)
+    dialog.accept()
+    assert dialog.result() and dialog.values()["part_id"] == part_id
+
+
+def test_copy_line_manual_print_only_for_same_part(services, designer, part):
+    """Ручний друк з v17 діалог не показує: копія тієї самої позиції його лишає,
+    а з іншою позицією він не переходить."""
+    _, rev = _item_rev(services, designer)
+    line_id = services.spec.add_line(designer, rev.id, part_id=part("Корпус"),
+                                     manufacture="print3d", print_weight_mg=12500,
+                                     print_material="PETG")
+    services.spec.copy_line(designer, line_id, part_id=part("Корпус"), quantity=1)
+    services.spec.copy_line(designer, line_id, part_id=part("Гвинт"), quantity=1)
+    _, same, other = services.spec.list_lines(rev.id)
+    assert (same.manufacture, same.is_printed, same.print_weight_mg, same.print_material) == (
+        "print3d", True, 12500, "PETG")
+    assert (other.manufacture, other.print_weight_mg) == ("", 0)

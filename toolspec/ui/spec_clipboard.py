@@ -1,12 +1,16 @@
 """Копіювання і вставка рядків специфікації через буфер обміну (18.12.2026).
 
 Прохання Oleksii: у таблиці специфікації контекстне меню правої кнопки.
-Зараз у ньому «Копіювати позицію...» (вікно нової позиції номенклатури з
-даними вибраного рядка, див. spec_part_copy.py) і «Вставити рядки (N)».
+Зараз у ньому «Копіювати позицію...» і «Вставити рядки (N)».
+«Копіювати позицію...» з 28.12.2026 (прохання Oleksii) відкриває діалог
+рядка специфікації, заповнений даними вибраного рядка, і після «Зберегти»
+додає новий рядок у кінець цієї ж специфікації (SpecService.copy_line).
+До того пункт відкривав форму копії позиції номенклатури; вона лишилась
+у вікні «Номенклатура», кнопка «Копіювати».
 Ctrl+C кладе вибрані рядки в буфер без вікна, Ctrl+V або «Вставити»
 додає їх у специфікацію іншого виробу або того самого. Пункт «Копіювати
 всі рядки» і Ctrl+Shift+C прибрано того ж дня на прохання Oleksii, а
-пункт меню з копіюванням у буфер замінено вікном нової позиції.
+пункт меню з копіюванням у буфер замінено вікном.
 
 Перша версія копіювання мовчки нічого не робила: рядки бралися з
 selectionModel().selectedRows(), а той вважає рядок вибраним, лише коли
@@ -40,7 +44,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QMessageBox
 
 from ..models import SpecLine, format_usd
 from .common import guarded
-from .spec_part_copy import copy_line_as_new_part
+from .spec_line_dialog import SpecLineDialog
 
 # Власний тип даних у буфері. Версія в імені: якщо поля колись зміняться
 # несумісно, стара програма просто не побачить, що можна вставити.
@@ -102,7 +106,7 @@ class SpecCopyActions(QObject):
         self.tab = tab
         table = tab.table
         # Ctrl+C: рядки в буфер без вікна. У меню цього пункту немає (прохання
-        # Oleksii: у меню копіюється позиція номенклатури, див. spec_part_copy.py).
+        # Oleksii: у меню копія рядка через діалог, copy_line).
         self.copy_selected = QAction("Копіювати рядки в буфер", table)
         self.copy_selected.setShortcut(QKeySequence.StandardKey.Copy)
         self.paste = QAction("Вставити", table)
@@ -112,8 +116,8 @@ class SpecCopyActions(QObject):
             action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
         table.installEventFilter(self)
         self.copy_selected.triggered.connect(self.copy)
-        self.copy_part = QAction("Копіювати позицію...", table)
-        self.copy_part.triggered.connect(self.copy_as_new_part)
+        self.copy_row = QAction("Копіювати позицію...", table)
+        self.copy_row.triggered.connect(self.copy_line)
         self.paste.triggered.connect(self.paste_lines)
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.customContextMenuRequested.connect(self._show_menu)
@@ -163,8 +167,8 @@ class SpecCopyActions(QObject):
         """Вмикає пункти за станом таблиці і буфера. Повертає кількість рядків у буфері."""
         count = len(self.selected_line_ids())
         self.copy_selected.setEnabled(count > 0)
-        # Нову позицію номенклатури створює лише той, хто може правити (не «Перегляд»).
-        self.copy_part.setEnabled(count == 1 and self.tab.session.can_edit)
+        # Копія додає рядок у цю ж специфікацію, тож потрібні ті самі права, що й на «Додати».
+        self.copy_row.setEnabled(bool(count == 1 and self.tab.editable and self.tab.revision_id))
         in_clipboard = len(clipboard_lines())
         self.paste.setText(f"Вставити рядки ({in_clipboard})" if in_clipboard else "Вставити")
         self.paste.setEnabled(bool(in_clipboard and self.tab.editable and self.tab.revision_id))
@@ -173,18 +177,37 @@ class SpecCopyActions(QObject):
     def _show_menu(self, pos) -> None:
         self.update_actions()
         menu = QMenu(self.tab.table)
-        menu.addAction(self.copy_part)
+        menu.addAction(self.copy_row)
         menu.addSeparator()
         menu.addAction(self.paste)
         menu.exec(self.tab.table.viewport().mapToGlobal(pos))
 
-    def copy_as_new_part(self, *_args):
-        """Вікно нової позиції номенклатури з даними вибраного рядка (spec_part_copy.py)."""
+    def copy_line(self, *_args) -> int | None:
+        """Діалог з даними вибраного рядка; «Зберегти» додає новий рядок у кінець.
+
+        Повертає id нового рядка або None: скасовано, помилка (її показує
+        guarded), вибрано не один рядок або специфікацію не можна правити.
+        """
+        tab = self.tab
         ids = self.selected_line_ids()
-        if len(ids) != 1:
+        if len(ids) != 1 or not tab.editable or not tab.revision_id:
             return None
-        line = self.tab.session.services.repos.spec.get_line(ids[0])
-        return copy_line_as_new_part(self.tab, line) if line else None
+        spec = tab.session.services.spec
+        ok, line = guarded(tab, lambda: spec.get_line(ids[0]))
+        if not ok:
+            return None
+        dialog = SpecLineDialog(tab.session, line, parent=tab, copy=True)
+        if not dialog.exec():
+            return None
+        ok, line_id = guarded(tab, lambda: spec.copy_line(
+            tab.session.user, line.id, **dialog.values()))
+        if not ok:
+            return None
+        tab._fill()
+        tab.changed.emit()
+        # Новий рядок останній: виділяємо його, щоб було видно, що з'явилось.
+        tab.table.selectRow(tab.table.rowCount() - 1)
+        return line_id
 
     def copy(self, *_args) -> int:
         """Кладе в буфер вибрані рядки і пише про це в рядку стану. Повертає кількість."""

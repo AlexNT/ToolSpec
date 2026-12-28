@@ -34,6 +34,8 @@ price_usd_e4 (ввели в $, нічого не перераховується)
 номенклатури, кількість, одиниця, ціна (у $ як є, стара гривнева теж як
 є, без перерахунку), посилання, примітка, «Бухг.» і тип; номер рядка
 новий, у кінці специфікації, у тому ж порядку. Фото рядків не копіюються.
+copy_line (28.12.2026) додає копію одного рядка зі значеннями, які людина
+поправила в діалозі («Копіювати позицію...»).
 
 Друкована деталь (v17, прохання Oleksii 21.12.2026): is_printed,
 print_weight_mg (вага в міліграмах), print_material (пластик) перевіряє
@@ -252,6 +254,39 @@ class SpecService:
             for fields in prepared:
                 self.repos.spec.add_line(revision_id, **fields)
         return len(prepared), skipped
+
+    def copy_line(self, user: User, line_id: int, **fields) -> int:
+        """Додає в кінець тієї ж специфікації копію рядка line_id. Повертає id копії.
+
+        fields: значення з діалогу (SpecLineDialog.values), part_id
+        обов'язковий, як у add_line. Діалог показує не все, тому решту
+        сервіс бере з вихідного рядка сам:
+        - ціну, якщо її не передано: так діалог позначає стару гривневу
+          ціну, яку не міняли, і вона лишається гривневою без перерахунку;
+        - тип рядка і ручний друк з v17 (позиція номенклатури його не має),
+          лише поки позиція та сама: для іншої деталі вони були б неправдою.
+        Вихідний рядок не змінюється, його фото не копіюються.
+        """
+        source = self._line(line_id)
+        require_revision_editable(self.repos, user, source.revision_id)
+        if not fields.get("part_id"):
+            raise CatalogError("Виберіть назву з номенклатури")
+        if not {"price_usd_e4", "price_uah_cents", "unit_price_cents"} & fields.keys():
+            if source.is_usd:
+                fields["price_usd_e4"] = source.unit_price_usd_e4
+            else:
+                fields["unit_price_cents"] = source.unit_price_cents
+        values = self._validate_line(fields)
+        if int(fields["part_id"]) == source.part_id:
+            values.setdefault("line_type", source.line_type)
+            if source.manufacture and not values.get("manufacture"):
+                # Модель тим самим files.id, без копії файлу, як у paste_lines.
+                values.update(
+                    manufacture=source.manufacture, is_printed=1 if source.is_printed else 0,
+                    print_weight_mg=source.print_weight_mg,
+                    print_material=source.print_material, model_file_id=source.model_file_id,
+                    model_thumb_file_id=source.model_thumb_file_id)
+        return self.repos.spec.add_line(source.revision_id, **values)
 
     def get_line(self, line_id: int) -> SpecLine:
         """Рядок за id. CatalogError, якщо його немає."""

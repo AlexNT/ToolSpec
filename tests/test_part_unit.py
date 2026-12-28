@@ -131,18 +131,20 @@ def test_copy_part_shows_source_unit(qapp, services, admin, monkeypatch):
     assert seen["unit"] == "м" and new.unit == "м"
 
 
-@pytest.mark.parametrize("form_unit, expected", [("м", "см"), ("бухта", "бухта")])
-def test_copy_line_unit(qapp, services, admin, monkeypatch, form_unit, expected):
-    """Рядок копії бере одиницю форми, лише якщо її там змінили; інакше
-    лишається одиниця вихідного рядка, у якій введена кількість."""
+def test_copy_line_unit(qapp, services, admin, monkeypatch):
+    """Копія рядка лишає його одиницю, бо кількість введена саме в ній;
+    інша позиція дає свою."""
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: pytest.fail(a[2]))
-    source = services.parts.propose(admin, name="Кабель", unit="м")
+    cable = services.parts.propose(admin, name="Кабель", unit="м")
+    clamp = services.parts.propose(admin, name="Хомут", unit="уп")
     rev = _revision(services, admin)
-    services.spec.add_line(admin, rev.id, part_id=source.id, quantity=150, unit="см")
+    services.spec.add_line(admin, rev.id, part_id=cable.id, quantity=150, unit="см")
     tab = SpecTab(Session(services, admin))
     tab.show_revision(rev.id, True)
     tab.table.selectRow(0)
-    _fake_exec(monkeypatch, name="Кабель 2", unit=form_unit)
-    tab.copy_actions.update_actions()
-    assert tab.copy_actions.copy_as_new_part().unit == form_unit
-    assert [l.unit for l in services.spec.list_lines(rev.id)] == ["см", expected]
+    monkeypatch.setattr(SpecLineDialog, "exec", lambda dialog: True)
+    assert tab.copy_actions.copy_line()
+    monkeypatch.setattr(SpecLineDialog, "exec",
+                        lambda dialog: dialog.select_part(clamp.id) or True)
+    assert tab.copy_actions.copy_line()
+    assert [l.unit for l in services.spec.list_lines(rev.id)] == ["см", "см", "уп"]

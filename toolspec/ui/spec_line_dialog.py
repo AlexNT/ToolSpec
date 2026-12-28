@@ -45,6 +45,11 @@ Oleksii): друк задається лише в позиції номенкл�
 стає лише для читання, перемикач валюти вимикається, а під полем видно,
 як ціну пораховано. Те саме рахує і сервіс під час збереження, тож поле
 тут лише показує результат.
+
+Копія рядка (28.12.2026, прохання Oleksii): з copy=True діалог так само
+заповнений даними line, але зберігається новий рядок (SpecService.copy_line,
+викликає spec_clipboard.py). Стару назву поза номенклатурою в копії
+залишити не можна, бо новий рядок вимагає позиції номенклатури.
 """
 
 from __future__ import annotations
@@ -75,10 +80,12 @@ UAH = "UAH"
 
 
 class SpecLineDialog(_FormDialog):
-    def __init__(self, session: Session, line: SpecLine | None = None, parent=None):
-        super().__init__("Рядок специфікації", parent)
+    def __init__(self, session: Session, line: SpecLine | None = None, parent=None,
+                 copy: bool = False):
+        super().__init__("Копія рядка специфікації" if copy else "Рядок специфікації", parent)
         self.session = session
         self.line = line
+        self.copy = copy
         # Поки діалог заповнює себе, зміна назви не має перезаписувати
         # ціну й інші поля рядка значеннями з каталогу.
         self._filling = True
@@ -194,23 +201,26 @@ class SpecLineDialog(_FormDialog):
         """Заповнює список назв схваленими позиціями і вибирає select_id.
 
         Для нового рядка нічого не вибрано (поле порожнє), щоб людина не
-        зберегла випадково першу позицію зі списку.
+        зберегла випадково першу позицію зі списку. У копії рядка поза
+        номенклатурою в полі лишається стара назва текстом, без пункту
+        списку: accept попросить вибрати позицію.
         """
         self.parts = {p.id: p for p in self.session.services.parts.list_approved()}
         combo = self.name_combo
         combo.blockSignals(True)
         combo.clear()
-        if self.line is not None and (self.line.part_id is None
-                                      or self.line.part_id not in self.parts):
+        keep_old_name = self.line is not None and not self.copy
+        if keep_old_name and (self.line.part_id is None
+                              or self.line.part_id not in self.parts):
             combo.addItem(self.line.name + _NOT_IN_CATALOG, None)
         for part in self.parts.values():
             combo.addItem(part.name, part.id)
         index = combo.findData(select_id) if select_id is not None else -1
-        if index < 0 and self.line is not None:
+        if index < 0 and keep_old_name:
             index = 0  # старий рядок: пункт з його назвою
         combo.setCurrentIndex(index)
         if index < 0:
-            combo.setEditText("")
+            combo.setEditText(self.line.name if self.copy and self.line else "")
         combo.blockSignals(False)
 
     def _on_part_chosen(self, _index: int) -> None:

@@ -197,14 +197,13 @@ def _after_create(session: Session, parent, part: CatalogPart,
 
 
 def copy_part(session: Session, parent, source: CatalogPart,
-              photo: bytes = b"", **overrides) -> CatalogPart | None:
+              photo: bytes = b"") -> CatalogPart | None:
     """Форма копії позиції source і запис через PartsService.copy.
 
     photo: байти фото джерела лише для показу у формі. Якщо фото у формі
     не чіпали, копія посилається на той самий файл, що й джерело (без
     повторного запису в папку Диска); якщо змінили чи прибрали, зміна
-    стосується лише копії. overrides: поля копії, які не беруться з
-    джерела (копія з таблиці специфікації передає url="" і ціну 0).
+    стосується лише копії.
     Повертає нову позицію або None.
     """
     parts = session.services.parts
@@ -216,7 +215,7 @@ def copy_part(session: Session, parent, source: CatalogPart,
     if not dialog.exec():
         return None
     ok, part = guarded(parent, lambda: parts.copy(
-        session.user, source.id, **overrides, **dialog.values()))
+        session.user, source.id, **dialog.values()))
     if not ok:
         return None
     return _after_create(session, parent, part, dialog)
