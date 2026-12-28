@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from ..db import Repositories
-from ..models import KIND_MODULE, Item, Revision, User
+from ..models import KIND_MODULE, MAX_ITEM_KT, Item, Revision, User
 from .exchange_rate import ExchangeRates
 from .media_layout import MediaLayout
 from .guards import (
@@ -77,8 +77,20 @@ class CatalogService:
             raise CatalogError(f"Автор задовгий: більше {AUTHOR_MAX} символів")
         return author
 
+    def _validate_kt(self, kt: str) -> str:
+        """КТ виробу: вільний текст до MAX_ITEM_KT символів, може бути порожнім.
+
+        На унікальність не перевіряється, як і КТ позиції номенклатури
+        (PartsService): правило нумерації не назване.
+        """
+        kt = " ".join(kt.split())
+        if len(kt) > MAX_ITEM_KT:
+            raise CatalogError(f"КТ довший за {MAX_ITEM_KT} символів")
+        return kt
+
     def create_item(self, user: User, code: str, name: str, description: str = "",
-                    folder_id: int | None = None, author: str = "") -> Item:
+                    folder_id: int | None = None, author: str = "",
+                    kt: str = "") -> Item:
         """Створює виріб у каталозі folder_id разом з його робочою ревізією.
 
         Поділу на оснастки й модулі більше немає. Колонки kind і discipline
@@ -88,26 +100,29 @@ class CatalogService:
         require_edit(user)
         code, name = self._validate_item(code, name)
         author = self._validate_author(author)
+        kt = self._validate_kt(kt)
         self._check_code_free(code)
         if folder_id is not None and self.repos.folders.get(folder_id) is None:
             raise CatalogError("Каталог не знайдено")
         with self.repos.db.transaction():
             item_id = self.repos.items.add(
                 KIND_MODULE, code, name, "mixed", description, user.id, folder_id,
-                author,
+                author, kt,
             )
             self.repos.revisions.add(item_id, "", user.id)
         return self.get_item(item_id)
 
     def update_item(self, user: User, item_id: int, code: str, name: str,
-                    description: str, author: str | None = None) -> None:
-        """Правка виробу. author=None лишає автора як був (старі виклики)."""
+                    description: str, author: str | None = None,
+                    kt: str | None = None) -> None:
+        """Правка виробу. author=None і kt=None лишають ці поля як були."""
         item = require_item_editable(self.repos, user, item_id)
         code, name = self._validate_item(code, name)
         author = item.author if author is None else self._validate_author(author)
+        kt = item.kt if kt is None else self._validate_kt(kt)
         self._check_code_free(code, own_id=item_id)
         # discipline не показується в інтерфейсі, тому зберігається як було.
-        self.repos.items.update(item_id, code, name, item.discipline, description, author)
+        self.repos.items.update(item_id, code, name, item.discipline, description, author, kt)
         if self.layout is not None and name != item.name:
             # Остання папка файлів виробу це його назва (media_layout.py).
             self.layout.relocate_item(item_id)

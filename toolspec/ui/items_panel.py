@@ -1,7 +1,7 @@
 """Таблиця виробів з пошуком. Каталог для фільтра задає FoldersPanel через set_folder.
 
-Колонки: позначення, назва, каталог (шлях), автор (логін того, хто створив
-виріб), стан редагування (чи закрив його адміністратор) і середня оцінка
+Колонки: позначення, назва, КТ (items.kt, v21), каталог (шлях), автор
+(items.author), хто додав запис, стан редагування (чи закрив його адміністратор) і середня оцінка
 зірками з кількістю голосів.
 """
 
@@ -19,12 +19,14 @@ from .table_fit import MAX_COLUMN_WIDTH
 # «Автор» це items.author (вписують у формі виробу), «Додав» той, хто створив
 # запис (users через items.created_by). З 18.12.2026 це різні колонки, бо
 # це можуть бути різні люди (прохання Oleksii).
-HEADERS = ["Позначення", "Назва", "Каталог", "Автор", "Додав", "Редагування", "Оцінка"]
-COL_FOLDER = 2
-COL_AUTHOR = 3
-COL_ADDED_BY = 4
-COL_LOCK = 5
-COL_RATING = 6
+HEADERS = ["Позначення", "Назва", "КТ", "Каталог", "Автор", "Додав", "Редагування",
+           "Оцінка"]
+COL_KT = 2
+COL_FOLDER = 3
+COL_AUTHOR = 4
+COL_ADDED_BY = 5
+COL_LOCK = 6
+COL_RATING = 7
 
 
 class ItemsPanel(QWidget):
@@ -38,7 +40,7 @@ class ItemsPanel(QWidget):
         self.folder_id: int | None = None  # None: «Усі вироби»
 
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Пошук за позначенням або назвою")
+        self.search_edit.setPlaceholderText("Пошук за позначенням, назвою або КТ")
         # QTreeWidget без вкладеності замість QTableWidget: рядок виділяється
         # цілим і є сортування кліком по заголовку без додаткового коду.
         self.list = QTreeWidget()
@@ -83,7 +85,7 @@ class ItemsPanel(QWidget):
             if item.folder_id not in paths:
                 paths[item.folder_id] = services.folders.path(item.folder_id)
             row = QTreeWidgetItem([
-                item.code, item.name, paths[item.folder_id] or "-",
+                item.code, item.name, item.kt or "-", paths[item.folder_id] or "-",
                 item.author or "-",
                 item.author_display or "-",
                 "закрито" if item.edit_locked else "відкрито",

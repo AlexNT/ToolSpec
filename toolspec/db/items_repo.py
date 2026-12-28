@@ -22,6 +22,7 @@ def _to_item(row: dict) -> Item:
         author_name=row["author_name"] or "",
         author_email=row["author_email"] or "",
         folder_id=row["folder_id"],
+        kt=row["kt"],
     )
 
 
@@ -41,11 +42,13 @@ class ItemsRepo:
 
     def add(self, kind: str, code: str, name: str, discipline: str,
             description: str, user_id: int | None, folder_id: int | None = None,
-            author: str = "") -> int:
+            author: str = "", kt: str = "") -> int:
         return self.db.insert(
             "INSERT INTO items (kind, code, name, discipline, description, created_at,"
-            " created_by, folder_id, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            (kind, code, name, discipline, description, now_iso(), user_id, folder_id, author),
+            " created_by, folder_id, author, kt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " RETURNING id",
+            (kind, code, name, discipline, description, now_iso(), user_id, folder_id,
+             author, kt),
         )
 
     def set_folder(self, item_id: int, folder_id: int | None) -> None:
@@ -58,11 +61,11 @@ class ItemsRepo:
         )
 
     def update(self, item_id: int, code: str, name: str, discipline: str,
-               description: str, author: str = "") -> None:
+               description: str, author: str = "", kt: str = "") -> None:
         self.db.execute(
             "UPDATE items SET code = ?, name = ?, discipline = ?, description = ?,"
-            " author = ? WHERE id = ?",
-            (code, name, discipline, description, author, item_id),
+            " author = ?, kt = ? WHERE id = ?",
+            (code, name, discipline, description, author, kt, item_id),
         )
 
     def get(self, item_id: int) -> Item | None:
@@ -71,7 +74,7 @@ class ItemsRepo:
 
     def list(self, kind: str | None = None, text: str = "",
              folder_ids: list[int] | None = None) -> list[Item]:
-        """Список виробів з фільтрами: тип, підрядок у коді чи назві, каталоги.
+        """Список виробів з фільтрами: тип, підрядок у коді, назві чи КТ, каталоги.
 
         folder_ids None означає «усі вироби»; список означає вироби, що лежать
         у будь-якому з цих каталогів (підкаталоги викликач додає сам).
@@ -91,9 +94,9 @@ class ItemsRepo:
             sql += f" AND i.folder_id IN ({', '.join('?' for _ in folder_ids)})"
             params += list(folder_ids)
         if text:
-            sql += " AND (LOWER(i.code) LIKE ? OR LOWER(i.name) LIKE ?)"
+            sql += " AND (LOWER(i.code) LIKE ? OR LOWER(i.name) LIKE ? OR LOWER(i.kt) LIKE ?)"
             pattern = f"%{text.lower()}%"
-            params += [pattern, pattern]
+            params += [pattern, pattern, pattern]
         sql += " ORDER BY i.kind DESC, i.code"
         return [_to_item(r) for r in self.db.query_all(sql, params)]
 

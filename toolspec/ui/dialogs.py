@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..models import Item
+from ..models import MAX_ITEM_KT, Item
 
 
 def _combo(labels: dict[str, str], current: str | None = None) -> QComboBox:
@@ -47,7 +47,7 @@ class _FormDialog(QDialog):
 
 
 class ItemDialog(_FormDialog):
-    """Створення або правка виробу: позначення, назва, автор, опис.
+    """Створення або правка виробу: позначення, назва, КТ, автор, опис.
 
     folder_text: у який каталог потрапить новий виріб, лише для показу.
     default_author: автор для нового виробу (ім'я того, хто вносить). Автор
@@ -60,6 +60,10 @@ class ItemDialog(_FormDialog):
         super().__init__("Виріб", parent)
         self.code_edit = QLineEdit(item.code if item else "")
         self.name_edit = QLineEdit(item.name if item else "")
+        # «КТ» виробу (v21, прохання Oleksii 28.12.2026): необов'язковий.
+        self.kt_edit = QLineEdit(item.kt if item else "")
+        self.kt_edit.setMaxLength(MAX_ITEM_KT)
+        self.kt_edit.setPlaceholderText("Внутрішній номер, якщо є")
         self.author_edit = QLineEdit(item.author if item else default_author)
         self.author_edit.setMaxLength(200)  # як колонка items.author
         self.author_edit.setPlaceholderText("Конструктор виробу")
@@ -68,6 +72,7 @@ class ItemDialog(_FormDialog):
             self.form.addRow("Каталог", QLabel(folder_text or "поза каталогами"))
         self.form.addRow("Позначення", self.code_edit)
         self.form.addRow("Назва", self.name_edit)
+        self.form.addRow("КТ", self.kt_edit)
         self.form.addRow("Автор", self.author_edit)
         self.form.addRow("Опис", self.description_edit)
         self.resize(450, 320)
@@ -76,6 +81,7 @@ class ItemDialog(_FormDialog):
         return {
             "code": self.code_edit.text(),
             "name": self.name_edit.text(),
+            "kt": self.kt_edit.text(),
             "author": self.author_edit.text(),
             "description": self.description_edit.toPlainText(),
         }

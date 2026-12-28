@@ -46,7 +46,7 @@ class OverviewTab(QWidget):
         self.session = session
         self.item_id = 0
         self.labels = {key: QLabel() for key in (
-            "item", "folder", "author", "added_by", "price",
+            "item", "kt", "folder", "author", "added_by", "price",
         )}
         for label in self.labels.values():
             label.setWordWrap(True)
@@ -59,6 +59,7 @@ class OverviewTab(QWidget):
 
         form = QFormLayout()
         form.addRow("Виріб", self.labels["item"])
+        form.addRow("КТ", self.labels["kt"])
         form.addRow("Каталог", self.labels["folder"])
         form.addRow("Автор", self.labels["author"])
         form.addRow("Додав", self.labels["added_by"])
@@ -117,6 +118,7 @@ class OverviewTab(QWidget):
         item = catalog.get_item(item_id)
         rev = catalog.current_revision(item_id)
         self.labels["item"].setText(f"{item.code}  {item.name}")
+        self.labels["kt"].setText(item.kt or "-")
         self.labels["folder"].setText(services.folders.path(item.folder_id) or "поза каталогами")
         # Автор (items.author) вписують у формі виробу; «Додав» це той, хто
         # створив запис (items.created_by), лише для читання. Це можуть бути

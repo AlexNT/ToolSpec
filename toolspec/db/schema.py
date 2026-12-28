@@ -12,7 +12,8 @@ PostgreSQL це 4 байти (кількість 1.1 читалась би як 
   версій, інтерфейс їх не показує. folder_id: каталог виробу, NULL
   означає «поза каталогами». created_by: автор; конструктор може правити
   лише свої вироби. edit_locked=1: адміністратор закрив редагування,
-  правити може лише він.
+  правити може лише він. kt (v21): «КТ», внутрішній номер виробу, вільний
+  текст, може бути порожнім і повторюватись, як у catalog_parts.
 - item_revisions: з версії 8 ревізій в інтерфейсі немає, але таблиця
   лишилась контейнером даних виробу. Робоча ревізія виробу це рядок з
   найбільшим rev_number (RevisionsRepo.current_for_item): у неї пишуться
@@ -86,7 +87,7 @@ import re
 from .database import POSTGRES, Database, DatabaseError
 from .part_name_keys import fill_part_name_keys
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 # Міграції: номер версії -> команди, що переводять базу з попередньої версії
 # на цю. ALTER TABLE ... ADD COLUMN з DEFAULT однаково працює в SQLite і
@@ -251,6 +252,9 @@ _MIGRATIONS = {
         "UPDATE spec_lines SET manufacture = 'print3d' WHERE is_printed = 1",
         "UPDATE catalog_parts SET manufacture = 'print3d' WHERE is_printed = 1",
     ],
+    # v21: «КТ» виробу (прохання Oleksii 28.12.2026), такий самий вільний
+    # текст, як у позиції номенклатури (v18). Наявні вироби лишаються порожні.
+    21: ["ALTER TABLE items ADD COLUMN kt VARCHAR(60) NOT NULL DEFAULT ''"],
 }
 
 _TABLES = [
@@ -295,7 +299,8 @@ _TABLES = [
         created_by INTEGER REFERENCES users(id),
         edit_locked INTEGER NOT NULL DEFAULT 0,
         folder_id INTEGER REFERENCES folders(id),
-        author VARCHAR(200) NOT NULL DEFAULT ''
+        author VARCHAR(200) NOT NULL DEFAULT '',
+        kt VARCHAR(60) NOT NULL DEFAULT ''
     )
     """,
     """

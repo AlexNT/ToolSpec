@@ -68,6 +68,8 @@ MAX_PRINT_WEIGHT_MG = 100_000_000
 MAX_PRINT_MATERIAL = 100
 # Найдовший «КТ» позиції номенклатури, як VARCHAR(60) у catalog_parts.kt (v18).
 MAX_PART_KT = 60
+# Найдовший «КТ» виробу, як VARCHAR(60) у items.kt (v21).
+MAX_ITEM_KT = 60
 # Найбільша ціна грама друку (v19), 1000 грн у копійках: захист від
 # помилкового введення, реальні пластики коштують кілька гривень за грам.
 MAX_PRINT_PRICE_G_CENTS = 100_000
@@ -129,6 +131,7 @@ class Item:
     author_name: str = ""           # повне ім'я з users.full_name
     author_email: str = ""          # пошта
     folder_id: int | None = None    # каталог; None означає «поза каталогами»
+    kt: str = ""                    # «КТ», внутрішній номер, вільний текст (items.kt, v21)
 
     @property
     def author_display(self) -> str:

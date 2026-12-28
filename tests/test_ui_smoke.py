@@ -13,7 +13,9 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from toolspec.models import KIND_MODULE, KIND_TOOL  # noqa: E402
 from toolspec.ui.common import Session  # noqa: E402
-from toolspec.ui.items_panel import COL_ADDED_BY, COL_AUTHOR, COL_LOCK, COL_RATING  # noqa: E402
+from toolspec.ui.items_panel import (  # noqa: E402
+    COL_ADDED_BY, COL_AUTHOR, COL_FOLDER, COL_LOCK, COL_RATING,
+)
 from toolspec.ui.login_dialog import GoogleSignInDialog  # noqa: E402
 from toolspec.ui.main_window import MainWindow  # noqa: E402
 from toolspec.ui.spec_tab import _URL_COL  # noqa: E402
@@ -188,7 +190,7 @@ def test_folders_panel_filters_items(qapp, services, designer):
     assert window.items.list.topLevelItemCount() == 2
     tree.setCurrentItem(root.child(0))  # каталог разом з підкаталогом
     assert window.items.list.topLevelItemCount() == 1
-    assert window.items.list.topLevelItem(0).text(2) == "Стенди / Електроніка"
+    assert window.items.list.topLevelItem(0).text(COL_FOLDER) == "Стенди / Електроніка"
     # Новий виріб створюється у вибраному каталозі.
     assert window.folders.current_folder_id() == folder
     window.close()
@@ -215,8 +217,8 @@ def test_new_item_dialog_has_no_revision(qapp):
     dialog = ItemDialog(folder_text="Стенди")
     dialog.code_edit.setText("ОС-5")
     dialog.name_edit.setText("Стенд")
-    # «Автор» у формі з 18.12.2026 (схема v14).
-    assert dialog.values() == {"code": "ОС-5", "name": "Стенд", "author": "",
+    # «Автор» у формі з 18.12.2026 (схема v14), «КТ» з 28.12.2026 (v21).
+    assert dialog.values() == {"code": "ОС-5", "name": "Стенд", "kt": "", "author": "",
                                "description": ""}
 
 
