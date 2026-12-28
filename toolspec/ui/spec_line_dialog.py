@@ -6,9 +6,15 @@
 немає, кнопка поруч відкриває форму нової: від адміністратора вона
 одразу потрапляє в список, від конструктора йде на схвалення.
 
-Вибір позиції підставляє її одиницю, а ціну й посилання лише
-непорожні (у нових позиціях їх немає, форма позиції має тільки назву і
-фото); усе це задається саме для цього рядка. Старий рядок, назви якого в каталозі немає,
+Вибір позиції підставляє її одиницю виміру, а ціну й посилання лише
+непорожні (у нових позиціях їх немає, бо у формі позиції таких полів
+немає). Ціну й посилання можна змінити саме для цього рядка.
+
+Одиниця з 28.12.2026 лише для читання (прохання Oleksii): вона задається
+в позиції номенклатури. Рядок, збережений раніше з іншою одиницею, при
+відкритті й збереженні її не втрачає, бо кількість введена саме в ній;
+під полем видно одиницю позиції, а взяти її можна, вибравши позицію ще
+раз. Старий рядок без позиції теж лишається зі своєю одиницею. Старий рядок, назви якого в каталозі немає,
 показує свою назву окремим пунктом «(немає в каталозі)»: залишити її можна,
 а змінити лише на позицію з каталогу.
 
@@ -50,7 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import (
-    CatalogPart, SpecLine, format_money, format_rate, format_usd, format_weight, parse_money,
+    DEFAULT_UNIT, CatalogPart, SpecLine, format_money, format_rate, format_usd, format_weight, parse_money,
     parse_usd, uah_cents_to_usd_e4, usd_e4_to_uah_cents,
 )
 from ..services.permissions import can_moderate_parts
@@ -101,7 +107,20 @@ class SpecLineDialog(_FormDialog):
         self.quantity_spin.setDecimals(3)
         self.quantity_spin.setRange(0.001, 1_000_000)
         self.quantity_spin.setValue(line.quantity if line else 1)
-        self.unit_edit = QLineEdit(line.unit if line else "шт")
+        # Одиниця лише показується. Без фокуса, щоб курсор у полі не натякав,
+        # що її можна вписати.
+        self.unit_edit = QLineEdit(line.unit if line else DEFAULT_UNIT)
+        self.unit_edit.setReadOnly(True)
+        self.unit_edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.unit_edit.setToolTip("Одиниця задається в позиції номенклатури")
+        self.unit_hint = QLabel()
+        self.unit_hint.setWordWrap(True)
+        self.unit_hint.hide()
+        unit_row = QWidget()
+        unit_box = QVBoxLayout(unit_row)
+        unit_box.setContentsMargins(0, 0, 0, 0)
+        unit_box.addWidget(self.unit_edit)
+        unit_box.addWidget(self.unit_hint)
         # Ціна текстом, а не QDoubleSpinBox: так зручно вводити «1 234,50» і
         # немає похибки float при перетворенні в копійки.
         self.rate = session.services.rates.rate
@@ -152,7 +171,7 @@ class SpecLineDialog(_FormDialog):
         self.accounting_check.setChecked(line.to_accounting if line else True)
         self.form.addRow("Назва", name_row)
         self.form.addRow("Кількість", self.quantity_spin)
-        self.form.addRow("Одиниця", self.unit_edit)
+        self.form.addRow("Одиниця", unit_row)
         self.form.addRow("Ціна за од.", price_row)
         self.form.addRow("Посилання", self.url_edit)
         self.form.addRow("Примітка", self.note_edit)
@@ -169,6 +188,7 @@ class SpecLineDialog(_FormDialog):
         self._update_price_hint()
         self._filling = False
         self._apply_printed_price(self.parts.get(self.name_combo.currentData()))
+        self._update_unit_hint()
 
     def _load_parts(self, select_id: int | None) -> None:
         """Заповнює список назв схваленими позиціями і вибирає select_id.
@@ -200,8 +220,13 @@ class SpecLineDialog(_FormDialog):
         part = self.parts.get(self.name_combo.currentData())
         self._apply_printed_price(part)
         if part is None:
+            # Повернулись до старої назви поза каталогом: одиниця теж стара.
+            if self.line is not None:
+                self.unit_edit.setText(self.line.unit)
+            self._update_unit_hint()
             return
         self.unit_edit.setText(part.unit)
+        self._update_unit_hint()
         # Ціну й посилання з 18.12.2026 у формі позиції не вводять, вони є лише
         # в позиціях, перенесених міграцією v11. Порожні значення не затирають
         # уже введене в рядку.
@@ -212,6 +237,27 @@ class SpecLineDialog(_FormDialog):
             self.price_edit.setText(format_money(part.unit_price_cents))
         if part.url:
             self.url_edit.setText(part.url)
+
+    def _update_unit_hint(self) -> None:
+        """Пояснення під полем, коли збережена одиниця інша, ніж у позиції."""
+        part = self.parts.get(self.name_combo.currentData())
+        differs = part is not None and part.unit != self.unit_edit.text()
+        self.unit_hint.setVisible(differs)
+        self.unit_hint.setText(
+            f"У номенклатурі «{part.unit}». Щоб узяти її, виберіть позицію ще раз"
+            " кнопкою «Каталог...» і перевірте кількість" if differs else "")
+
+    def _unit(self, part_id: int | None) -> str:
+        """Одиниця для збереження рядка з позицією part_id.
+
+        Для нового рядка чи зміненої позиції завжди одиниця позиції: назву
+        могли набрати руками, і тоді поле її ще не показало. Для тієї самої
+        позиції те, що в полі: збережена одиниця або взята повторним вибором.
+        """
+        changed = self.line is None or self.line.part_id != part_id
+        if changed and part_id in self.parts:
+            return self.parts[part_id].unit
+        return self.unit_edit.text()
 
     @property
     def printed_price(self) -> bool:
@@ -336,7 +382,7 @@ class SpecLineDialog(_FormDialog):
         price = self._price_values()
         values = {
             "quantity": self.quantity_spin.value(),
-            "unit": self.unit_edit.text().strip() or "шт",
+            "unit": self._unit(part_id),
             **price,
             "url": self.url_edit.text(),
             "note": self.note_edit.text().strip(),

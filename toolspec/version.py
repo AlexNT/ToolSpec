@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-VERSION = "1.0.2"
+VERSION = "1.0.4"
 
 
 def exe_name(version: str = VERSION) -> str:

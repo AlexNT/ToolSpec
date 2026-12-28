@@ -169,7 +169,8 @@ def test_part_edit_dialog_has_only_name_group_and_photo(qapp, services, admin, p
     dialog = PartEditDialog()
     labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
               for i in range(dialog.form.rowCount())]
-    assert labels == ["Назва", "КТ", "Група", "Фото"]
+    # З 28.12.2026 ще й одиниця виміру (прохання Oleksii), її бере рядок специфікації.
+    assert labels == ["Назва", "КТ", "Одиниця виміру", "Група", "Фото"]
     assert dialog.values()["group_id"] is None
     assert dialog.photo_change() is None and not dialog.clear_btn.isEnabled()
     with pytest.raises(Exception, match="Непідтримуваний формат"):

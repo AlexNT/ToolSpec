@@ -7,10 +7,11 @@
 пропозицію, поки її не схвалили. Усі правила перевіряє
 services/parts_service.py, тут лише кнопки.
 
-Форма позиції з 18.12.2026 (прохання Oleksii) має лише назву і
-фото. Ціна, посилання, тип, одиниця і примітка задаються в самому
-рядку специфікації (spec_line_dialog.py). Віджет фото позиції лежить у
-part_photo.py.
+Ціни, посилання, типу і примітки у формі позиції немає з 18.12.2026
+(прохання Oleksii): вони задаються в самому рядку специфікації
+(spec_line_dialog.py). Одиниця виміру з 28.12.2026 (теж прохання Oleksii)
+вписується тут і підставляється в рядок, коли позицію вибирають. Віджет
+фото позиції лежить у part_photo.py.
 
 Групи і підгрупи (v13): дерево ліворуч (part_groups_panel.py) фільтрує
 таблицю, у формі позиції є список «Група». Нова позиція за замовчуванням
@@ -41,7 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..models import PART_STATUS_LABELS, CatalogPart
+from ..models import DEFAULT_UNIT, MAX_UNIT, PART_STATUS_LABELS, UNITS, CatalogPart
 from ..services.permissions import can_moderate_parts
 from .common import USER_ERRORS, Session, confirm, guarded
 from .dialogs import _FormDialog
@@ -53,7 +54,7 @@ from .zoom_view import on_double_click, open_zoom
 
 
 class PartEditDialog(_FormDialog):
-    """Нова позиція (part=None) або правка наявної: назва, група і фото.
+    """Нова позиція (part=None) або правка наявної: назва, КТ, одиниця, група, фото.
 
     name: початкова назва нової позиції, наприклад те, що людина вже
     набрала в полі назви рядка специфікації.
@@ -72,11 +73,19 @@ class PartEditDialog(_FormDialog):
                  print_source: CatalogPart | None = None):
         """session: потрібна блоку «Виготовлення» (читання моделі з папки);
         без неї (старі тести) блоку немає. print_source: позиція, чиї поля
-        друку показати, якщо це не part (копія показує поля джерела)."""
+        друку й одиницю показати, якщо це не part (копія показує поля джерела)."""
         super().__init__("Позиція номенклатури", parent)
         self.name_edit = QLineEdit(part.name if part else name)
         self.kt_edit = QLineEdit(part.kt if part else "")
         self.kt_edit.setPlaceholderText("Внутрішній номер")
+        # Одиниця виміру: список лише підказує, можна вписати свою.
+        unit_source = part or print_source
+        self.unit_combo = QComboBox()
+        self.unit_combo.setEditable(True)
+        self.unit_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.unit_combo.addItems(UNITS)
+        self.unit_combo.lineEdit().setMaxLength(MAX_UNIT)
+        self.unit_combo.setCurrentText(unit_source.unit if unit_source else DEFAULT_UNIT)
         # Перший пункт «(без групи)» з даними None, далі групи шляхом «Група / Підгрупа».
         self.group_combo = QComboBox()
         self.group_combo.addItem("(без групи)", None)
@@ -90,6 +99,7 @@ class PartEditDialog(_FormDialog):
         self.clear_btn = self.photo_box.clear_btn
         self.form.addRow("Назва", self.name_edit)
         self.form.addRow("КТ", self.kt_edit)
+        self.form.addRow("Одиниця виміру", self.unit_combo)
         self.form.addRow("Група", self.group_combo)
         self.form.addRow("Фото", self.photo_box)
         self.print_box: PrintPartBox | None = None
@@ -99,6 +109,7 @@ class PartEditDialog(_FormDialog):
 
     def values(self) -> dict:
         values = {"name": self.name_edit.text(), "kt": self.kt_edit.text(),
+                  "unit": self.unit_combo.currentText(),
                   "group_id": self.group_combo.currentData()}
         if self.print_box is not None:
             values.update(self.print_box.values())

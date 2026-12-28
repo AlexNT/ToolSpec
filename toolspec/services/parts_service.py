@@ -55,6 +55,11 @@ PARTS_PHOTO_DIR. Копія позиції бере ті самі файли м�
 копійках за грам. З неї і ваги рахується ціна рядка специфікації з цією
 позицією (CatalogPart.print_price_uah_cents, SpecService). Копія позиції
 ціну грама переймає, бо це властивість пластику, а не номер.
+
+Одиниця виміру (прохання Oleksii 28.12.2026): вписується у формі позиції,
+порожня стає «шт». Діалог рядка підставляє її, коли позицію вибирають.
+Зміна одиниці позиції вже збережені рядки не чіпає: кількість у них
+введена в старій одиниці.
 """
 
 from __future__ import annotations
@@ -64,7 +69,8 @@ from contextlib import contextmanager
 from ..db import Repositories
 from ..db.database import is_unique_violation
 from ..models import (
-    LINE_TYPE_LABELS, MAX_PART_KT, MAX_PRINT_PRICE_G_CENTS, PART_APPROVED, PART_PENDING, CatalogPart, User,
+    DEFAULT_UNIT, LINE_TYPE_LABELS, MAX_PART_KT, MAX_PRINT_PRICE_G_CENTS, MAX_UNIT, PART_APPROVED,
+    PART_PENDING, CatalogPart, User,
     normalize_part_name, part_name_key,
 )
 from .guards import CatalogError
@@ -131,7 +137,9 @@ class PartsService:
         if "line_type" in values and values["line_type"] not in LINE_TYPE_LABELS:
             raise CatalogError(f"Невідомий тип позиції: {values['line_type']}")
         if "unit" in values:
-            values["unit"] = values["unit"].strip() or "шт"
+            values["unit"] = " ".join(values["unit"].split()) or DEFAULT_UNIT
+            if len(values["unit"]) > MAX_UNIT:
+                raise CatalogError(f"Одиниця виміру довша за {MAX_UNIT} символів")
         if "unit_price_cents" in values and int(values["unit_price_cents"]) < 0:
             raise CatalogError("Ціна не може бути від'ємною")
         if "url" in values:
@@ -229,8 +237,9 @@ class PartsService:
     def update(self, user: User, part_id: int, **fields) -> None:
         """Правка позиції адміністратором. Нова назва переходить у рядки специфікації.
 
-        Ціна й інші типові значення в наявні рядки не переносяться: ціна
-        рядка це ціна на момент, коли його вносили.
+        Ціна, одиниця й інші типові значення в наявні рядки не переносяться:
+        ціна рядка це ціна на момент, коли його вносили, а кількість введена
+        в тій одиниці, що стоїть у рядку.
         """
         self._require_moderator(user)
         part = self.get(part_id)

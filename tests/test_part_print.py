@@ -153,7 +153,8 @@ def test_part_dialog_with_print_block(qapp, services, admin, no_boxes, monkeypat
     def fill(dialog):
         labels = [dialog.form.itemAt(i, dialog.form.ItemRole.LabelRole).widget().text()
                   for i in range(dialog.form.rowCount())]
-        assert labels == ["Назва", "КТ", "Група", "Фото", "Виготовлення"]
+        # «Одиниця виміру» у формі з 28.12.2026 (прохання Oleksii).
+        assert labels == ["Назва", "КТ", "Одиниця виміру", "Група", "Фото", "Виготовлення"]
         dialog.name_edit.setText("Кронштейн")
         dialog.kt_edit.setText("КТ-77")
         box = dialog.print_box

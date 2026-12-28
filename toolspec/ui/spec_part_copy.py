@@ -57,6 +57,10 @@ def copy_line_as_new_part(tab, line: SpecLine) -> CatalogPart | None:
         fields = tab.session.services.spec.copy_fields(line)
         fields["part_id"] = new.id
         fields["url"] = ""
+        if new.unit != part.unit:
+            # Одиницю змінили у формі копії: рядок бере нову. Інакше лишається
+            # одиниця вихідного рядка, бо кількість введена саме в ній.
+            fields["unit"] = new.unit
         # Ціна 0 у доларах: рядок одразу новий (v15), а не старий гривневий.
         fields.pop("unit_price_cents", None)
         fields["price_usd_e4"] = 0
