@@ -38,6 +38,10 @@ spec_thumbs.py; без фото чи з недоступним файлом кл
 немає (spec_thumbs.py). З 21.12.2026 друк у діалозі рядка не правиться:
 рядок бере його з друкованої позиції номенклатури (spec_service.py).
 
+Колонка «Бухзвіт» (29.12.2026, до того «Бухг.» з текстом «так» або «-»):
+зелений значок і «Так» або сірий і «Ні», чи йде рядок у звіт для
+бухгалтерії (accounting_mark.py). Лише показ, правиться в діалозі рядка.
+
 Кнопки «Звіт повний» (з фото; до 21.12.2026 «Звіт PDF») і «Звіт скорочений» (18.12.2026,
 прохання Oleksii) видно всім ролям: звіт лише читає специфікацію. Сама
 робота в ui/report_export.py. Поруч кнопка «3D-моделі (zip)...»
@@ -51,7 +55,7 @@ services/model_archive.py, зберігає ui/model_zip_export.py. Іконки
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QUrl, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QHBoxLayout, QLabel, QPushButton,
@@ -59,6 +63,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import SpecLine, format_money, format_usd
+from .accounting_mark import HEADER as ACCOUNTING_HEADER
+from .accounting_mark import HEADER_TIP, ICON_SIZE, mark_cell
 from .common import Session, confirm, guarded
 from .icons import make_icon
 from .model_zip_export import export_models_zip
@@ -70,12 +76,13 @@ from .table_fit import fit_columns
 from .zoom_view import open_zoom
 
 _HEADERS = ["№", "Фото", "Позначення", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
-            "Ціна, $", "Бухг.", "Виготовлення", "Посилання", "Примітка"]
+            "Ціна, $", ACCOUNTING_HEADER, "Виготовлення", "Посилання", "Примітка"]
 _PHOTO_COL = _HEADERS.index("Фото")
 _DESIGNATION_COL = _HEADERS.index("Позначення")
 _NAME_COL = _HEADERS.index("Назва")
 _URL_COL = _HEADERS.index("Посилання")
 _PRINT_COL = _HEADERS.index("Виготовлення")
+_ACCOUNTING_COL = _HEADERS.index(ACCOUNTING_HEADER)
 # Що пишеться в клітинці замість повної адреси.
 LINK_CAPTION = "Посилання"
 
@@ -105,6 +112,10 @@ class SpecTab(QWidget):
 
         self.table = QTableWidget(0, len(_HEADERS))
         self.table.setHorizontalHeaderLabels(_HEADERS)
+        self.table.horizontalHeaderItem(_ACCOUNTING_COL).setToolTip(HEADER_TIP)
+        # Стосується лише значків колонки «Бухзвіт»: мініатюри фото це QPixmap
+        # у власному розмірі.
+        self.table.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         # Ширина стовпців за вмістом (table_fit.py, прохання Oleksii 22.12.2026):
@@ -126,19 +137,25 @@ class SpecTab(QWidget):
         self.models_btn.setToolTip("Зберегти всі 3D-моделі друкованих деталей одним архівом")
         self.models_btn.setVisible(False)
 
+        # Два ряди (29.12.2026): правка з сумою і звіти. В одному ряду вони
+        # вимагали від картки понад 700 px ширини, і на екрані 1280x720 з
+        # масштабом 125 % (1024 px) головне вікно не вміщалось.
         buttons = QHBoxLayout()
         for btn in (self.add_btn, self.edit_btn, self.delete_btn):
             btn.setVisible(session.can_edit)
             buttons.addWidget(btn)
-        for btn in (self.report_btn, self.short_report_btn):
-            btn.setEnabled(False)
-            buttons.addWidget(btn)
-        buttons.addWidget(self.models_btn)
         buttons.addStretch(1)
         buttons.addWidget(self.total_label)
+        exports = QHBoxLayout()
+        for btn in (self.report_btn, self.short_report_btn):
+            btn.setEnabled(False)
+            exports.addWidget(btn)
+        exports.addWidget(self.models_btn)
+        exports.addStretch(1)
         layout = QVBoxLayout(self)
         layout.addWidget(self.table)
         layout.addLayout(buttons)
+        layout.addLayout(exports)
 
         self.add_btn.clicked.connect(self._add)
         self.edit_btn.clicked.connect(self._edit)
@@ -183,11 +200,12 @@ class SpecTab(QWidget):
                 str(line.position), "", line.designation, line.name,
                 _qty(line.quantity), line.unit, format_money(line.unit_price_uah_cents(rate)),
                 format_money(line.total_uah_cents(rate)), format_usd(line.unit_price_usd_e4),
-                "так" if line.to_accounting else "-", line.manufacture_summary,
+                "", line.manufacture_summary,
                 LINK_CAPTION if line.url else "", line.note,
             ]
             for col, text in enumerate(values):
                 self.table.setItem(row, col, _cell(text, line.id if col == 0 else None))
+            self.table.setItem(row, _ACCOUNTING_COL, mark_cell(line.to_accounting))
             if line.id in thumbs:
                 photo_cell = self.table.item(row, _PHOTO_COL)
                 photo_cell.setData(Qt.ItemDataRole.DecorationRole, thumbs[line.id])

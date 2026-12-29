@@ -110,36 +110,23 @@ def test_relocate_all_old_layout(services, admin, designer, setup):
     assert _files(services) == [current]
 
 
-def test_admin_button_relocates(services, admin, designer, setup, monkeypatch):
-    """Кнопка «Розкласти фото і відео»: лише в адміністратора, питає і переносить."""
+def test_no_relocate_button_in_main_window(services, admin):
+    """Кнопку «Розкласти фото і відео» прибрано (прохання Oleksii 29.12.2026),
+    навіть в адміністратора; «Перемістити в каталог» лишилась."""
     pytest.importorskip("PySide6")
-    from PySide6.QtWidgets import QApplication, QMessageBox
-    QApplication.instance() or QApplication([])
-    from toolspec.ui import media_layout_action
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QApplication
+
     from toolspec.ui.common import Session
     from toolspec.ui.main_window import MainWindow
-    shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
-    monkeypatch.setattr(media_layout_action, "confirm", lambda parent, text: True)
 
-    assert MainWindow(Session(services, admin), department="").relocate_files_action.isVisible()
-    assert not MainWindow(Session(services, designer),
-                          department="").relocate_files_action.isVisible()
+    app = QApplication.instance() or QApplication([])
     window = MainWindow(Session(services, admin), department="")
-    assert media_layout_action.relocate_all_files(window, Session(services, admin)) == 0
-    assert "вже лежать" in shown[-1]
-
-    # Файл навмисно не на місці: кнопка переносить його.
-    store = services.media.store
-    current = _photo_rel(services, setup["rev"].id)
-    old = "Стенди/ОС-1/Плата_1.png"
-    (store.root / old).parent.mkdir(parents=True)
-    (store.root / current).replace(store.root / old)
-    services.repos.files.set_location(
-        services.media.list_photos(setup["rev"].id)[0].file_id, old, "Плата_1.png")
-    assert media_layout_action.relocate_all_files(window, Session(services, admin)) == 1
-    assert "Перенесено файлів: 1" in shown[-1]
-    assert _photo_rel(services, setup["rev"].id) == current
+    texts = [action.text() for action in window.findChildren(QAction)]
+    assert "Розкласти фото і відео" not in texts
+    assert "Перемістити в каталог" in texts
+    window.close()
+    app.processEvents()
 
 
 def test_old_folder_with_desktop_ini_is_removed(services, admin, setup):

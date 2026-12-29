@@ -1,9 +1,10 @@
 """Права панель: картка виробу з вкладками Загальне, Специфікація і Відео.
 Посилання на комплектуючі з 18.12.2026 у таблиці специфікації.
-З 18.12.2026 (прохання Oleksii) фото, оцінка і відгуки не окремі вкладки:
-на вкладці «Загальне» згори вниз йдуть відомості з примітками, сітка
-мініатюр (PhotosTab) і блок оцінки з коментарями (CommentsTab), розділені
-роздільниками.
+З 18.12.2026 (прохання Oleksii) фото не окрема вкладка: на вкладці
+«Загальне» згори вниз йдуть відомості з примітками, сітка мініатюр
+(PhotosTab) і, з 29.12.2026, один рядок оцінки з кнопкою, що відкриває
+вікно «Оцінка і відгуки» (feedback_dialog.py). Раніше весь блок відгуків
+стояв тут і картка не вміщалась на малих екранах.
 
 Ревізій з версії схеми 8 немає. Вкладки специфікації, фото і відео
 працюють з id робочої ревізії виробу (catalog.current_revision), бо в базі
@@ -16,13 +17,13 @@ import logging
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QFormLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
-    QVBoxLayout, QWidget,
+    QFormLayout, QFrame, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSplitter,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..models import format_money
-from .comments_tab import CommentsTab
 from .common import USER_ERRORS, Session, guarded
+from .feedback_dialog import FeedbackBar
 from .photos_tab import PhotosTab
 from .spec_tab import SpecTab
 from .videos_tab import VideosTab
@@ -31,12 +32,12 @@ _log = logging.getLogger(__name__)
 
 
 class OverviewTab(QWidget):
-    """Відомості про виріб, ціна за специфікацією, примітки, фото і відгуки.
+    """Відомості про виріб, ціна за специфікацією, примітки, фото і рядок відгуків.
 
-    Фото (self.photos) і відгуки (self.feedback) оновлює не show_item, а
+    Фото (self.photos) і відгуки (self.feedback_bar) оновлює не show_item, а
     ItemCard окремими викликами: помилка файлу фото не має лишати відомості
     чи відгуки від попереднього виробу, і навпаки. Середню оцінку показує
-    сам блок відгуків, тому окремого рядка «Оцінка» у відомостях немає.
+    рядок відгуків унизу, тому окремого рядка у відомостях немає.
     """
 
     changed = Signal()
@@ -80,26 +81,29 @@ class OverviewTab(QWidget):
         photos_layout.addWidget(QLabel("Фото"))
         photos_layout.addWidget(self.photos)
 
-        self.feedback = CommentsTab(session)
-        feedback_box = QWidget()
-        feedback_layout = QVBoxLayout(feedback_box)
-        feedback_layout.setContentsMargins(0, 0, 0, 0)
-        feedback_layout.addWidget(QLabel("Оцінка і відгуки"))
-        feedback_layout.addWidget(self.feedback)
+        # Відомості прокручуються: з довгим описом вони самі вищі за малий
+        # екран, а без прокрутки вікно не можна було б зробити нижчим.
+        self.info_scroll = QScrollArea()
+        self.info_scroll.setWidgetResizable(True)
+        self.info_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.info_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.info_scroll.setWidget(info)
 
-        # Роздільники: людина сама вирішує, скільки місця віддати мініатюрам
-        # і відгукам. Відомості не розтягуються (коефіцієнт 0), запас ділять
-        # фото і відгуки порівну.
+        self.feedback_bar = FeedbackBar(session)
+        self.feedback = self.feedback_bar.feedback
+
+        # Роздільник: людина сама вирішує, скільки місця віддати мініатюрам.
+        # Відомості не розтягуються (коефіцієнт 0), увесь запас іде фото.
         splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(info)
+        splitter.addWidget(self.info_scroll)
         splitter.addWidget(photos_box)
-        splitter.addWidget(feedback_box)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 1)
         splitter.setChildrenCollapsible(False)
         layout = QVBoxLayout(self)
-        layout.addWidget(splitter)
+        layout.addWidget(splitter, 1)
+        layout.addWidget(self.feedback_bar)
 
         self.save_notes_btn.clicked.connect(self._save_notes)
 
@@ -163,7 +167,7 @@ class ItemCard(QTabWidget):
         self.revision_id = 0
         self.overview = OverviewTab(session)
         self.spec = SpecTab(session)
-        # Фото й відгуки живуть на вкладці «Загальне»; атрибути лишились,
+        # Фото живуть на вкладці «Загальне», відгуки у вікні; атрибути лишились,
         # щоб головне вікно й тести зверталися до них як раніше.
         self.photos = self.overview.photos
         self.comments = self.overview.feedback
@@ -190,7 +194,7 @@ class ItemCard(QTabWidget):
             lambda: self.spec.show_revision(rev_id, editable),
             lambda: self.photos.show_revision(rev_id, editable),
             lambda: self.videos.show_revision(rev_id, editable),
-            lambda: self.comments.show_item(item_id),
+            lambda: self.overview.feedback_bar.show_item(item_id),
         ):
             try:
                 update()
@@ -209,6 +213,6 @@ class ItemCard(QTabWidget):
         self.changed.emit()
 
     def _on_feedback_changed(self) -> None:
-        # Середню в самому блоці відгуків він оновлює сам; назовні сигнал
+        # Рядок на картці оновлює FeedbackBar; назовні сигнал
         # потрібен для колонки «Оцінка» в таблиці виробів.
         self.changed.emit()

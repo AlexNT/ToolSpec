@@ -72,6 +72,7 @@ BUTTON_ICONS: dict[str, str] = {
     "вибрати файл": "folder_open",
     "огляд": "folder_open",
     # Окремі вікна.
+    "оцінка і відгуки": "comment",
     "каталог": "parts",
     "номенклатура": "parts",
     "база даних": "database",

@@ -1,8 +1,8 @@
 """Блок «Оцінка і відгуки»: оцінка виробу зірками і коментарі.
 
-З 18.12.2026 це не окрема вкладка картки, а нижня частина вкладки
-«Загальне» (OverviewTab.feedback, він же ItemCard.comments). Ім'я класу
-й файлу лишилось від вкладки.
+З 29.12.2026 блок лежить в окремому вікні (feedback_dialog.py), бо на
+вкладці «Загальне» не вміщався на малих екранах. Доступ до нього:
+ItemCard.comments. Ім'я класу й файлу лишилось від давньої вкладки.
 
 Угорі середня оцінка і власна оцінка користувача (StarRating), нижче
 список коментарів від старих до нових і поле для нового. Правила (хто що
@@ -75,8 +75,7 @@ class CommentsTab(QWidget):
         list_buttons.addWidget(self.edit_btn)
         list_buttons.addWidget(self.delete_btn)
         layout = QVBoxLayout(self)
-        # Блок вкладено у вкладку «Загальне»: власні поля дали б зсув
-        # відносно фото і відомостей.
+        # Поля дає вікно, власні подвоїли б відступ.
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.summary_label)
         layout.addWidget(self.hint_label)
@@ -97,6 +96,10 @@ class CommentsTab(QWidget):
 
     def show_item(self, item_id: int) -> None:
         """Показує відгуки виробу; item_id=0 означає, що в таблиці нічого не вибрано."""
+        if item_id != self.item_id:
+            # Недописаний коментар стосувався попереднього виробу: у вікні
+            # нового його можна було б помилково додати не туди.
+            self.new_edit.clear()
         self.item_id = item_id
         enabled = bool(item_id)
         for widget in (self.stars, self.new_edit, self.add_btn):

@@ -1,7 +1,7 @@
 """Блок оцінки й відгуків у картці виробу: коли можна оцінити і коментувати.
 
-З 18.12.2026 блок лежить на вкладці «Загальне» (окремої вкладки «Відгуки»
-немає), window.card.comments вказує на нього.
+З 29.12.2026 блок лежить у вікні «Оцінка і відгуки» (feedback_dialog.py),
+window.card.comments вказує на нього, на картці лише рядок з кнопкою.
 
 Помилка 16.12.2026 (ПК ZephyrEU00P): у toolspec.json не було задано папки
 фото (`files_root`), вкладка «Фото» кидала FileStoreError посеред
@@ -114,17 +114,50 @@ def test_hint_when_nothing_selected(qapp, services, viewer):
     window.close()
 
 
-def test_feedback_on_overview_tab(qapp, services, designer, photo_file):
-    """Оцінка й відгуки на вкладці «Загальне», окремої вкладки немає (18.12.2026)."""
+def test_feedback_in_separate_window(qapp, services, designer, photo_file):
+    """Оцінка й відгуки у вікні за кнопкою, на картці лише рядок (29.12.2026)."""
     item = _item_with_photo(services, designer, photo_file)
     window = MainWindow(Session(services, designer))
     window.items.reload(item.id)
     card = window.card
-    assert card.comments is card.overview.feedback
-    assert card.overview.isAncestorOf(card.comments)
+    bar = card.overview.feedback_bar
+    assert card.comments is bar.dialog.feedback
+    assert card.comments.window() is bar.dialog  # не на самій картці
+    assert bar.label.text() == "Оцінок ще немає, коментарів: 0"
+    bar.open_btn.click()
+    assert bar.dialog.isVisible() and bar.dialog.isModal()
+    assert "Стенд з фото" in bar.dialog.item_label.text()
     assert "Відгуки" not in [card.tabText(i) for i in range(card.count())]
-    # Оцінка зірками з «Загальне» змінює середню в блоці і в таблиці виробів.
+    # Оцінка зірками змінює середню у вікні і в рядку картки.
     card.comments.stars.rated.emit(4)
     assert services.feedback.my_rating(designer, item.id) == 4
     assert "4" in card.comments.summary_label.text()
+    card.comments.new_edit.setPlainText("Зручна")
+    card.comments.add_btn.click()
+    assert "4" in bar.label.text() and bar.label.text().endswith("коментарів: 1")
+    bar.dialog.reject()
+    assert not bar.dialog.isVisible()
+    window.close()
+
+
+def test_feedback_button_disabled_without_item(qapp, services, viewer):
+    window = MainWindow(Session(services, viewer))
+    bar = window.card.overview.feedback_bar
+    assert not bar.open_btn.isEnabled()
+    assert bar.label.text() == ""
+    window.close()
+
+
+def test_draft_comment_not_carried_to_other_item(qapp, services, designer):
+    """Недописаний коментар не переходить на інший виріб, а на тому самому лишається."""
+    first = services.catalog.create_item(designer, "ОС-1", "Перший")
+    second = services.catalog.create_item(designer, "ОС-2", "Другий")
+    window = MainWindow(Session(services, designer))
+    window.items.reload(first.id)
+    tab = window.card.comments
+    tab.new_edit.setPlainText("Чернетка")
+    window.card.show_item(first.id)
+    assert tab.new_edit.toPlainText() == "Чернетка"
+    window.card.show_item(second.id)
+    assert tab.new_edit.toPlainText() == ""
     window.close()
