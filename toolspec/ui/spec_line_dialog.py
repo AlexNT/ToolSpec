@@ -23,13 +23,14 @@ line_type, тож у старих рядках тип лишається як б
 значення за замовчуванням з бази.
 
 Ціна з 18.12.2026 (схема v15, прохання Oleksii) вводиться в $ або в грн,
-перемикач поруч з полем. Введене в $ іде в базу як є, введене в грн
-сервіс ділить на поточний курс НБУ (spec_service.py). Під полем підказка
-з перерахунком в іншу валюту. Новий рядок і рядок з нульовою ціною
-відкриваються в «грн», рядок з ціною в $ у «$». Без курсу пункт «грн»
-вимкнений, і тоді завжди «$». Старий
-рядок з гривневою ціною відкривається в грн; якщо ціну не змінювати, вона
-так і лишається гривневою (без курсу теж можна зберегти інші поля).
+перемикач поруч з полем (price_field.py). Введене в $ іде в базу як є,
+введене в грн сервіс ділить на поточний курс НБУ (spec_service.py). З
+29.12.2026 (прохання Oleksii) зміна валюти перераховує число в полі, а
+будь-який рядок відкривається в «грн», і з ціною в $ теж; у базі ціна
+при цьому лишається доларовою. Перемикання саме по собі збережену ціну не
+змінює. Без курсу пункт «грн» вимкнений і діалог відкривається в «$»;
+старий рядок з гривневою ціною і тоді відкривається в грн, і якщо ціну не
+змінювати, вона так і лишається гривневою.
 
 Кнопка «Каталог...» поруч з назвою (21.12.2026, прохання Oleksii)
 відкриває вікно вибору з деревом груп, пошуком і мініатюрами
@@ -61,22 +62,17 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import (
-    DEFAULT_UNIT, CatalogPart, SpecLine, format_money, format_rate, format_usd, format_weight, parse_money,
-    parse_usd, uah_cents_to_usd_e4, usd_e4_to_uah_cents,
+    DEFAULT_UNIT, CatalogPart, SpecLine, format_money, format_weight,
 )
 from ..services.permissions import can_moderate_parts
-from ..services.spec_service import NO_RATE_MESSAGE
 from .common import Session
 from .dialogs import _FormDialog
 from . import part_picker
 from .parts_dialog import propose_part
+from .price_field import UAH, USD, PriceField
 
 # Позначка пункту зі старою назвою, якої немає в каталозі.
 _NOT_IN_CATALOG = " (немає в каталозі)"
-
-# Дані пунктів перемикача валюти.
-USD = "USD"
-UAH = "UAH"
 
 
 class SpecLineDialog(_FormDialog):
@@ -128,42 +124,21 @@ class SpecLineDialog(_FormDialog):
         unit_box.setContentsMargins(0, 0, 0, 0)
         unit_box.addWidget(self.unit_edit)
         unit_box.addWidget(self.unit_hint)
-        # Ціна текстом, а не QDoubleSpinBox: так зручно вводити «1 234,50» і
-        # немає похибки float при перетворенні в копійки.
         self.rate = session.services.rates.rate
-        self.price_edit = QLineEdit()
-        self.currency_combo = QComboBox()
-        self.currency_combo.addItem("$", USD)
-        self.currency_combo.addItem("грн", UAH)
-        if self.rate is None:
-            # Без курсу гривні нема на що перерахувати (див. NO_RATE_MESSAGE).
-            self.currency_combo.model().item(1).setEnabled(False)
-        # Текст старої гривневої ціни: якщо його не змінили, ціна лишається як була.
-        self._legacy_text = ""
+        self.price_field = PriceField(self.rate)
+        # Коротші імена для решти діалогу і тестів.
+        self.price_edit = self.price_field.price_edit
+        self.currency_combo = self.price_field.currency_combo
+        self.price_hint = self.price_field.hint
         if line is not None and not line.is_usd:
-            self._legacy_text = format_money(line.unit_price_cents)
-            self.price_edit.setText(self._legacy_text)
-            self.currency_combo.setCurrentIndex(1)
+            self.price_field.set_price(UAH, line.unit_price_cents, legacy=True)
         elif line is not None and line.unit_price_usd_e4:
-            # Ціна вже в $: показуємо її як збережено, без перерахунку туди й назад.
-            self.price_edit.setText(format_usd(line.unit_price_usd_e4))
-        else:
-            # Новий рядок або рядок з нульовою ціною: за замовчуванням «грн»
-            # (прохання Oleksii 18.12.2026, ціни зазвичай відомі в гривнях).
-            # Без курсу пункт «грн» вимкнений, тоді лишається «$».
-            self.price_edit.setText("0,00")
-            if self.rate is not None:
-                self.currency_combo.setCurrentIndex(1)
-        self.price_hint = QLabel()
-        # Підказка з перерахунком під полем, у тому ж рядку форми.
+            self.price_field.set_price(USD, line.unit_price_usd_e4)
+        # Інакше (новий рядок або нульова ціна) поле вже показує 0,00.
         price_row = QWidget()
         price_box = QVBoxLayout(price_row)
         price_box.setContentsMargins(0, 0, 0, 0)
-        price_layout = QHBoxLayout()
-        price_layout.addWidget(self.price_edit, 1)
-        price_layout.addWidget(self.currency_combo)
-        price_box.addLayout(price_layout)
-        price_box.addWidget(self.price_hint)
+        price_box.addWidget(self.price_field)
         # Як пораховано ціну друкованої деталі; порожній і схований для інших.
         self.printed_label = QLabel()
         self.printed_label.setWordWrap(True)
@@ -190,9 +165,6 @@ class SpecLineDialog(_FormDialog):
         self.name_combo.currentIndexChanged.connect(self._on_part_chosen)
         self.propose_btn.clicked.connect(self._propose)
         self.pick_btn.clicked.connect(self._pick)
-        self.price_edit.textChanged.connect(self._update_price_hint)
-        self.currency_combo.currentIndexChanged.connect(self._update_price_hint)
-        self._update_price_hint()
         self._filling = False
         self._apply_printed_price(self.parts.get(self.name_combo.currentData()))
         self._update_unit_hint()
@@ -243,8 +215,7 @@ class SpecLineDialog(_FormDialog):
         # Ціна позиції стара, гривнева (unit_price_cents); без курсу її не
         # підставляємо, бо зберегти рядок у грн тоді не вийде.
         if part.unit_price_cents and self.rate is not None and not self.printed_price:
-            self.currency_combo.setCurrentIndex(1)
-            self.price_edit.setText(format_money(part.unit_price_cents))
+            self.price_field.set_price(UAH, part.unit_price_cents)
         if part.url:
             self.url_edit.setText(part.url)
 
@@ -272,7 +243,7 @@ class SpecLineDialog(_FormDialog):
     @property
     def printed_price(self) -> bool:
         """Чи рахується ціна з ваги і ціни за грам (поле ціни лише для читання)."""
-        return self.price_edit.isReadOnly()
+        return self.price_field.is_locked()
 
     def _apply_printed_price(self, part: CatalogPart | None) -> None:
         """Ціна з ваги і ціни за грам позиції part, або звичайне поле ціни.
@@ -284,8 +255,7 @@ class SpecLineDialog(_FormDialog):
         """
         price = part.print_price_uah_cents if part is not None else None
         locked = price is not None
-        self.price_edit.setReadOnly(locked)
-        self.currency_combo.setEnabled(not locked)
+        self.price_field.set_locked(locked)
         self.printed_label.setVisible(locked)
         if not locked:
             self.printed_label.clear()
@@ -294,9 +264,7 @@ class SpecLineDialog(_FormDialog):
                 f"{format_money(part.print_price_g_cents)} грн/г = {format_money(price)} грн")
         if self.rate is None:
             text += ". Без курсу НБУ рядок не зберегти, ціна рахується в гривнях"
-        else:
-            self.currency_combo.setCurrentIndex(1)
-        self.price_edit.setText(format_money(price))
+        self.price_field.set_price(UAH, price)
         self.printed_label.setText(text)
 
     def _pick(self) -> None:
@@ -348,48 +316,13 @@ class SpecLineDialog(_FormDialog):
             f" або натисніть «{self.propose_btn.text().rstrip('.')}».")
 
     def currency(self) -> str:
-        """USD або UAH: у чому введено ціну."""
-        return self.currency_combo.currentData()
-
-    def _update_price_hint(self, *_args) -> None:
-        """Під полем ціни перерахунок в іншу валюту за поточним курсом."""
-        if self.rate is None:
-            self.price_hint.setText("Курс НБУ недоступний, ціну можна ввести лише в $")
-            return
-        try:
-            if self.currency() == USD:
-                cents = usd_e4_to_uah_cents(parse_usd(self.price_edit.text()), self.rate)
-                text = f"≈ {format_money(cents)} грн"
-            else:
-                usd = uah_cents_to_usd_e4(parse_money(self.price_edit.text()), self.rate)
-                text = f"= {format_usd(usd)} $, у базі зберігається в доларах"
-        except ValueError:
-            text = ""
-        self.price_hint.setText(f"{text} (курс {format_rate(self.rate)})" if text else "")
-
-    def _price_values(self) -> dict:
-        """Ціна для SpecService: price_usd_e4 або price_uah_cents, або нічого.
-
-        Нічого: старий гривневий рядок, ціну якого не змінювали.
-        ValueError, якщо ціна не число або введена в грн без курсу.
-        """
-        text = self.price_edit.text()
-        try:
-            if self.currency() == USD:
-                return {"price_usd_e4": parse_usd(text)}
-            if self._legacy_text and text.strip() == self._legacy_text:
-                return {}
-            cents = parse_money(text)
-        except ValueError:
-            raise ValueError("Ціна має бути числом, наприклад 12,50") from None
-        if self.rate is None:
-            raise ValueError(NO_RATE_MESSAGE)
-        return {"price_uah_cents": cents}
+        """USD або UAH: у чому зараз показано ціну."""
+        return self.price_field.currency()
 
     def values(self) -> dict:
         """Поля для SpecService. ValueError, якщо назва не з каталогу або ціна не число."""
         part_id = self._part_id()
-        price = self._price_values()
+        price = self.price_field.values()
         values = {
             "quantity": self.quantity_spin.value(),
             "unit": self._unit(part_id),

@@ -229,7 +229,9 @@ def test_spec_dialog_currency(services, designer, part):
 
 
 def test_spec_dialog_default_currency_for_existing_lines(services, designer, part):
-    """Рядок з ціною в $ відкривається в «$», рядок з нульовою ціною в «грн»."""
+    """Будь-який рядок відкривається в «грн» (прохання Oleksii 29.12.2026).
+
+    До цього рядок з ціною в $ відкривався в «$»."""
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
 
@@ -246,7 +248,7 @@ def test_spec_dialog_default_currency_for_existing_lines(services, designer, par
     session = Session(services, designer)
 
     usd = SpecLineDialog(session, services.repos.spec.get_line(usd_id))
-    assert usd.currency() == "USD" and usd.price_edit.text() == "2,50"
+    assert usd.currency() == "UAH" and usd.price_edit.text() == "100,00"
     # Без змін ціна лишається тією самою в $, без перерахунку через гривні.
     assert usd.values()["price_usd_e4"] == 25_000
 
