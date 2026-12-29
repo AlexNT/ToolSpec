@@ -13,6 +13,10 @@
 Подвійний клік по мініатюрі в колонці «Фото» або по великому фото
 праворуч не вибирає позицію, а збільшує картинку, для друкованої деталі
 показує велику 3D-модель (zoom_view.py, 21.12.2026).
+
+З 29.12.2026 (прохання Oleksii) вікно відкривається в групі, з якої позицію
+вибрали минулого разу, і після перезапуску програми теж (Session.picker_group,
+ключ picker_group у toolspec.json). Скасування вікна групу не запам'ятовує.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from ..models import CatalogPart
 from .common import USER_ERRORS, Session
-from .part_groups_panel import PartGroupsPanel
+from .part_groups_panel import NO_GROUP, PartGroupsPanel
 from .part_photo import make_preview_label, show_photo
 from .spec_thumbs import THUMB_H, THUMB_W, SpecThumbs
 from .table_fit import fit_columns, grow_after_show
@@ -50,6 +54,7 @@ class PartPickerDialog(QDialog):
         self.thumbs = SpecThumbs(session.services)
 
         self.groups_panel = PartGroupsPanel(session, manage=False)
+        self._open_group(selected_id)
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Пошук за назвою або КТ")
         self.filter_edit.setClearButtonEnabled(True)
@@ -103,6 +108,22 @@ class PartPickerDialog(QDialog):
             self.select(selected_id)
         self._on_selection()
         self.filter_edit.setFocus()
+
+    def _open_group(self, selected_id: int | None) -> None:
+        """Виділяє в дереві групу минулого вибору.
+
+        Якщо її вже видалили, лишаються «Усі позиції». Позиція, що вже стоїть
+        у рядку, має бути видна: коли запам'ятована група (з підгрупами) її
+        не містить, відкривається група самої позиції.
+        """
+        if self.session.picker_group is None:
+            return
+        self.groups_panel.select(self.session.picker_group)
+        current = next((p for p in self.parts if p.id == selected_id), None)
+        groups = self.groups_panel.filter_ids()
+        if current is not None and groups is not None and current.group_id not in groups:
+            self.groups_panel.select(
+                current.group_id if current.group_id is not None else NO_GROUP)
 
     def _fill(self) -> None:
         self.table.setRowCount(len(self.parts))
@@ -203,8 +224,9 @@ class PartPickerDialog(QDialog):
                          part.photo_file_id or part.model_thumb_file_id, part)
 
     def accept(self, *_args) -> None:
-        """Закривається лише з вибраною позицією."""
+        """Закривається лише з вибраною позицією і запам'ятовує її групу в дереві."""
         if self.selected_part() is not None:
+            self.session.remember_picker_group(self.groups_panel.current_value())
             super().accept()
 
 

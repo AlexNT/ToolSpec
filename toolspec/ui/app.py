@@ -23,7 +23,8 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ..config import (
-    load_config, save_database_url, save_files_root, save_theme, save_usd_rate,
+    load_config, save_database_url, save_files_root, save_picker_group, save_theme,
+    save_usd_rate,
 )
 from ..services import build_services
 from ..services.exchange_rate import rate_from_settings
@@ -197,7 +198,9 @@ def run(base_dir: Path) -> int:
                 # Локальної копії немає: картинки таблиць качаємо наперед у фоні.
                 drive.start_prefetch()
             window = open_main_window(  # noqa: F841 (тримає вікно живим)
-                Session(services, user), theme,
+                Session(services, user, picker_group=config.picker_group,
+                        on_picker_group=lambda group: save_picker_group(base_dir, group)),
+                theme,
                 lambda name: save_theme(base_dir, name),
                 rate_updater=updater,
             )

@@ -23,6 +23,9 @@
 - usd_rate, usd_rate_date: останній отриманий курс долара НБУ (гривень за
   1 $, рядком «45.2247») і його дата «21.12.2026». Програма пише їх сама
   (ui/rate_updater.py) і бере, поки нового курсу з мережі немає.
+- picker_group: id групи номенклатури, в якій востаннє вибрали позицію для
+  рядка специфікації, або -1 «Усі позиції», -2 «Без групи» (числа з
+  ui/part_groups_panel.py). Програма пише його сама (ui/part_picker.py).
 
 Відносні шляхи рахуються від папки, де лежить файл конфігурації, а не від
 поточної папки процесу.
@@ -53,6 +56,7 @@ class AppConfig:
     theme: str = "light"  # light або dark, див. toolspec/ui/theme.py
     usd_rate: str = ""       # кеш курсу НБУ, див. services/exchange_rate.py
     usd_rate_date: str = ""
+    picker_group: int | None = None  # None: ще нічого не вибирали
 
 
 def resolve_sqlite_url(url: str, base_dir: Path) -> str:
@@ -70,6 +74,15 @@ def resolve_sqlite_url(url: str, base_dir: Path) -> str:
     if not path.is_absolute():
         path = (base_dir / path).resolve()
     return prefix + path.as_posix()
+
+
+def _int_or_none(value) -> int | None:
+    """Ціле число або None. Зіпсоване руками значення дрібного налаштування
+    не має заважати запуску програми."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def load_config(base_dir: Path) -> AppConfig:
@@ -101,6 +114,7 @@ def load_config(base_dir: Path) -> AppConfig:
         theme=str(data.get("theme", "light")),
         usd_rate=str(data.get("usd_rate", "")),
         usd_rate_date=str(data.get("usd_rate_date", "")),
+        picker_group=_int_or_none(data.get("picker_group")),
     )
 
 
@@ -139,6 +153,11 @@ def save_files_root(base_dir: Path, folder: Path | None) -> None:
 
 def save_theme(base_dir: Path, theme: str) -> None:
     save_setting(base_dir, "theme", theme)
+
+
+def save_picker_group(base_dir: Path, group: int) -> None:
+    """Група, з якої вікно вибору позиції відкриється наступного разу."""
+    save_settings(base_dir, {"picker_group": group})
 
 
 def save_usd_rate(base_dir: Path, rate: float, date: str) -> None:

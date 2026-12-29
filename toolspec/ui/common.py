@@ -7,6 +7,7 @@ guarded ловить саме їх і показує як попередженн
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -21,15 +22,38 @@ from ..services.media_limits import MediaError
 from ..services.guards import CatalogError
 from ..services.permissions import AccessDenied, can_edit
 
+log = logging.getLogger(__name__)
+
 USER_ERRORS = (CatalogError, AuthError, AccessDenied, MediaError, ValueError)
 
 
 @dataclass
 class Session:
-    """Хто працює і через які сервіси. Передається в усі вікна."""
+    """Хто працює і через які сервіси. Передається в усі вікна.
+
+    picker_group: група, в якій востаннє вибрали позицію для рядка
+    специфікації (part_picker.py), None, якщо ще не вибирали. on_picker_group
+    записує її в toolspec.json (ставить app.py); без нього, як у тестах,
+    група пам'ятається лише до закриття програми.
+    """
 
     services: AppServices
     user: User
+    picker_group: int | None = None
+    on_picker_group: Callable[[int], None] | None = None
+
+    def remember_picker_group(self, group: int) -> None:
+        """Запам'ятовує групу останнього вибору. Збій запису файлу лише в
+        журнал: через нього вибір позиції зриватись не повинен."""
+        if group == self.picker_group:
+            return
+        self.picker_group = group
+        if self.on_picker_group is None:
+            return
+        try:
+            self.on_picker_group(group)
+        except (OSError, ValueError) as exc:  # ValueError: зіпсований JSON
+            log.warning("Групу номенклатури не записано в налаштування: %s", exc)
 
     @property
     def can_edit(self) -> bool:
