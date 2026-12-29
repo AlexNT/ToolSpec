@@ -9,10 +9,14 @@
 - повний: фото виробу, у кожному рядку фото позиції номенклатури (або,
   якщо в позиції фото немає, перше фото, прив'язане до рядка), усі колонки,
   включно з посиланням і приміткою;
-- скорочений: назва, кількість, одиниця, ціна, сума, без фото.
+- скорочений: назва, КТ, кількість, одиниця, ціна, сума, без фото.
 
-Включаються всі рядки специфікації. Позначка «Переносити у звіт для
-бухгалтерії» стосується окремого звіту для бухгалтерії, якого ще немає.
+КТ (з 29.12.2026) береться з позиції номенклатури, у самому рядку його немає.
+
+Повний містить усі рядки специфікації. Скорочений лише ті, що мають галочку
+«Переносити у звіт для бухгалтерії» (SpecLine.to_accounting, прохання Oleksii
+29.12.2026): сума рахується за ними ж, а номери йдуть підряд, без пропусків
+на місці відкинутих рядків.
 
 Фото читаються зі спільної папки на Google Диску. Якщо файл недоступний
 (Диск не синхронізував, папку не знайдено), звіт усе одно будується, а
@@ -25,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ..db import Repositories
-from ..models import SpecLine
+from ..models import CatalogPart, SpecLine
 from .catalog_service import CatalogService
 from .exchange_rate import ExchangeRates
 from .file_store import FileStoreError
@@ -56,6 +60,7 @@ class ReportLine:
     url: str = ""
     note: str = ""
     designation: str = ""
+    kt: str = ""                      # КТ позиції номенклатури, «» якщо не заданий
     photo: bytes | None = None        # None: фото немає або недоступне
     photo_missing: bool = False       # фото є в базі, але файл не прочитався
 
@@ -77,10 +82,11 @@ class SpecReport:
     lines: list[ReportLine] = field(default_factory=list)
     item_photos: list[bytes] = field(default_factory=list)
     missing_photos: int = 0
+    skipped_lines: int = 0  # рядки без галочки бухгалтерії, не взяті у скорочений
 
     @property
     def total_uah_cents(self) -> int | None:
-        """Сума за специфікацією; None, якщо хоч один рядок без курсу не рахується."""
+        """Сума за рядками звіту; None, якщо хоч один рядок без курсу не рахується."""
         totals = [line.total_uah_cents for line in self.lines]
         return None if None in totals else sum(totals)
 
@@ -120,6 +126,8 @@ class ReportService:
             rate_date=current.date if current else "",
         )
         spec_lines = self.repos.spec.list_lines(revision.id)
+        # Уся номенклатура одним запитом: окремий на кожен рядок ішов би в хмару.
+        parts = {part.id: part for part in self.repos.parts.list()}
         line_photos: dict[int, int] = {}
         if full:
             photos = self.media.list_photos(revision.id)
@@ -133,24 +141,30 @@ class ReportService:
             for photo in photos:
                 if photo.spec_line_id is not None:
                     line_photos.setdefault(photo.spec_line_id, photo.id)
-            report.lines = [self._line(report, line, rate, line_photos, by_id)
+            report.lines = [self._line(report, line, rate, parts, line_photos, by_id)
                             for line in spec_lines]
         else:
-            report.lines = [self._line(report, line, rate) for line in spec_lines]
+            chosen = [line for line in spec_lines if line.to_accounting]
+            report.skipped_lines = len(spec_lines) - len(chosen)
+            report.lines = [self._line(report, line, rate, parts) for line in chosen]
+            for number, line in enumerate(report.lines, start=1):
+                line.position = number
         return report
 
     def _line(self, report: SpecReport, line: SpecLine, rate: float | None,
+              parts: dict[int, CatalogPart],
               line_photos: dict[int, int] | None = None, photos_by_id: dict | None = None
               ) -> ReportLine:
+        part = parts.get(line.part_id)
         result = ReportLine(
             position=line.position, name=line.name, quantity=line.quantity, unit=line.unit,
             unit_price_uah_cents=line.unit_price_uah_cents(rate),
             total_uah_cents=line.total_uah_cents(rate),
             url=line.url, note=_note_with_print(line), designation=line.designation,
+            kt=part.kt if part else "",
         )
         if line_photos is None:
             return result
-        part = self.repos.parts.get(line.part_id) if line.part_id else None
         if part is not None and part.photo_file_id is not None:
             data = self._read(report, lambda: self.parts.photo_bytes(part))
         elif line.id in line_photos:

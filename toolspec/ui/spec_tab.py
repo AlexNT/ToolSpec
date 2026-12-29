@@ -131,7 +131,9 @@ class SpecTab(QWidget):
         self.report_btn = QPushButton("Звіт повний...")
         self.report_btn.setToolTip("Повний звіт: фото виробу і позицій, посилання, примітки")
         self.short_report_btn = QPushButton("Звіт скорочений...")
-        self.short_report_btn.setToolTip("Назва, кількість, одиниця, ціна і сума, без фото")
+        self.short_report_btn.setToolTip(
+            "Лише рядки з «Так» у колонці «Бухзвіт»:\n"
+            "назва, КТ, кількість, одиниця, ціна і сума, без фото")
         # Видно лише, коли у специфікації є хоч одна 3D-модель (_fill).
         self.models_btn = QPushButton("3D-моделі (zip)...")
         self.models_btn.setToolTip("Зберегти всі 3D-моделі друкованих деталей одним архівом")

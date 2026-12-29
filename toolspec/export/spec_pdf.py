@@ -10,11 +10,14 @@ HTML у QTextDocument підтримує лише частину CSS: табли
 cellpadding і шириною у відсотках, кольори фону клітинок, font-size. Тому
 верстка навмисно проста. Розміри картинок задаються в логічних пікселях
 (96 на дюйм), при друці Qt сам переводить їх у роздільну здатність PDF;
-ширина аркуша A4 без полів близько 700 таких пікселів.
+ширина аркуша A4 без полів близько 680 таких пікселів.
 
-Сторінки нумеруються самим QTextDocument.print_: він додає номер унизу,
-коли розмір сторінки документа не задано (тому setPageSize тут не
-викликається).
+Поля, номери сторінок і саме малювання в table_pages.draw_pages.
+
+Рядок специфікації не розривається між сторінками, а назви стовпців
+повторюються на кожній (прохання Oleksii 29.12.2026). Для цього документ
+будується двічі: перший раз для вимірювання (table_pages.plan_table), другий
+за готовим планом, з окремою таблицею на кожну сторінку.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from PySide6.QtGui import QFont, QImage, QPageLayout, QPageSize, QPdfWriter, QTe
 from ..models import format_money, format_rate
 from ..services.guards import CatalogError
 from ..services.report_service import ReportLine, SpecReport
+from .table_pages import TablePlan, draw_pages, plan_table, set_widths, spec_tables
 
 # Розміри фото на аркуші в логічних пікселях (див. опис модуля).
 LINE_PHOTO_PX = 64     # мініатюра в рядку специфікації
@@ -38,7 +42,6 @@ ITEM_PHOTO_PX = 220    # фото виробу, по три в ряд
 # 300 dpi так ще не видно пікселів, а файл не росте від 12-мегапіксельних фото.
 _QUALITY = 2
 PDF_DPI = 300
-PAGE_MARGIN_MM = 12
 
 
 class ReportError(CatalogError):
@@ -150,25 +153,32 @@ def _name_cell(line: ReportLine) -> str:
     return name
 
 
-def _lines_html(doc: QTextDocument, report: SpecReport) -> str:
+def _lines_html(doc: QTextDocument, report: SpecReport, plan: TablePlan | None) -> str:
+    """Таблиця специфікації з рядком «Разом».
+
+    plan None: одна таблиця, як її розкладе Qt. З планом: по таблиці на
+    сторінку, кожна зі своєю шапкою і однаковими ширинами стовпців.
+    """
     if report.full:
-        headers = ["№", "Фото", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
+        headers = ["№", "Фото", "Назва", "КТ", "К-сть", "Од.", "Ціна, грн", "Сума, грн",
                    "Посилання", "Примітка"]
     else:
-        headers = ["№", "Назва", "К-сть", "Од.", "Ціна, грн", "Сума, грн"]
+        headers = ["№", "Назва", "КТ", "К-сть", "Од.", "Ціна, грн", "Сума, грн"]
     # Числа праворуч, щоб копійки стояли одна під одною.
     right = {"К-сть", "Ціна, грн", "Сума, грн"}
     # Вузьким колонкам ширина задана, інакше Qt ділить її порівну і «№»
     # у скороченому звіті займає стільки ж, скільки назва.
-    widths = {"№": "4%", "К-сть": "7%", "Од.": "6%"}
-    head = "".join(
-        f'<th bgcolor="#e6e6e6"{f" width={widths[h]}" if h in widths else ""}>{h}</th>'
-        for h in headers)
+    # У повному звіті десять стовпців, тож там вони ще вужчі, а шрифт таблиці
+    # дрібніший (8 замість 9): інакше КТ і довгі слова в назвах рвуться.
+    widths = ({"№": "3%", "К-сть": "5%", "Од.": "4%"} if report.full
+              else {"№": "4%", "К-сть": "7%", "Од.": "6%"})
+    font = ";font-size:8pt" if report.full else ""
     rows = []
     for n, line in enumerate(report.lines):
         values = {
             "№": str(line.position),
             "Назва": _name_cell(line),
+            "КТ": _e(line.kt),
             "К-сть": _qty(line.quantity),
             "Од.": _e(line.unit),
             "Ціна, грн": format_money(line.unit_price_uah_cents),
@@ -193,14 +203,33 @@ def _lines_html(doc: QTextDocument, report: SpecReport) -> str:
                   else "не пораховано, курс $ недоступний")
     span = len(headers)
     rows.append(f'<tr><td colspan="{span}" align="right"><b>Разом: {total_text}</b></td></tr>')
-    return ('<h3>Специфікація</h3>'
-            '<table border="1" cellpadding="3" cellspacing="0" width="100%"'
-            ' style="border-collapse:collapse">'
-            f"<tr>{head}</tr>" + "".join(rows) + "</table>")
+
+    def table(chunk: list[str], new_page: bool) -> str:
+        # За планом ширини стовпців ставить build_document через set_widths,
+        # а 100 % ширини таблиці дало б Qt привід змінити їх на свій розсуд.
+        cells = [f'<th bgcolor="#e6e6e6"'
+                 f'{f" width={widths[h]}" if h in widths and not plan else ""}>{h}</th>'
+                 for h in headers]
+        full_width = "" if plan else ' width="100%"'
+        page_break = ";page-break-before:always" if new_page else ""
+        # <thead> повторює шапку і всередині рядка, вищого за сторінку.
+        return (f'<table border="1" cellpadding="3" cellspacing="0"{full_width}'
+                f' style="border-collapse:collapse{font}{page_break}">'
+                f'<thead><tr>{"".join(cells)}</tr></thead>{"".join(chunk)}</table>')
+
+    if plan is None:
+        return "<h3>Специфікація</h3>" + table(rows, False)
+    # Заголовок переходить на нову сторінку разом з таблицею.
+    style = ' style="page-break-before:always"' if plan.new_page else ""
+    return f"<h3{style}>Специфікація</h3>" + "".join(
+        table(rows[start:end], n > 0) for n, (start, end) in enumerate(plan.pages))
 
 
-def build_document(report: SpecReport) -> QTextDocument:
-    """Документ Qt зі звітом. Окремо від write_pdf, щоб тести бачили текст."""
+def build_document(report: SpecReport, plan: TablePlan | None = None) -> QTextDocument:
+    """Документ Qt зі звітом. Окремо від write_pdf, щоб тести бачили текст.
+
+    plan: розкладка таблиці по сторінках; без неї специфікація одна таблиця.
+    """
     doc = QTextDocument()
     font = QFont("Arial")
     font.setPointSizeF(9)
@@ -209,7 +238,10 @@ def build_document(report: SpecReport) -> QTextDocument:
     if report.full:
         parts.append(_item_photos_html(doc, report))
     if report.lines:
-        parts.append(_lines_html(doc, report))
+        parts.append(_lines_html(doc, report, plan))
+    elif report.skipped_lines:
+        parts.append("<p>У специфікації немає рядків з галочкою"
+                     " «Переносити у звіт для бухгалтерії».</p>")
     else:
         parts.append("<p>Специфікація порожня.</p>")
     if report.missing_photos:
@@ -217,6 +249,9 @@ def build_document(report: SpecReport) -> QTextDocument:
                      " в папці ToolSpec на Google Диску (можливо, ще не синхронізовано),"
                      " на їхньому місці прочерк.</i></p>")
     doc.setHtml("".join(parts))
+    if plan:
+        for table in spec_tables(doc):
+            set_widths(table, plan.widths)
     return doc
 
 
@@ -227,18 +262,20 @@ def write_pdf(report: SpecReport, path: Path) -> Path:
     повідомляє, тому перевіряємо, що файл з'явився і непорожній.
     """
     path = Path(path)
-    doc = build_document(report)
     writer = QPdfWriter(str(path))
     writer.setResolution(PDF_DPI)
     writer.setTitle(report.title)
     writer.setCreator("ToolSpec")
     writer.setPageLayout(QPageLayout(
         QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
-        QMarginsF(PAGE_MARGIN_MM, PAGE_MARGIN_MM, PAGE_MARGIN_MM, PAGE_MARGIN_MM),
+        QMarginsF(0, 0, 0, 0),  # поля дає table_pages
         QPageLayout.Unit.Millimeter))
     # Час останнього запису: якщо файл уже був, перевіряємо, що його переписано.
     before = path.stat().st_mtime_ns if path.exists() else None
-    doc.print_(writer)
+    doc = build_document(report)
+    if report.lines:
+        doc = build_document(report, plan_table(doc, writer))
+    draw_pages(doc, writer)
     # Файл дописується і закривається, коли QPdfWriter знищено.
     del writer
     if not path.is_file() or path.stat().st_size == 0 or (

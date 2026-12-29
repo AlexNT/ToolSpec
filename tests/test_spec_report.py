@@ -65,6 +65,53 @@ def test_short_report_has_no_photos(services, admin, part, photo_file):
     assert "Посилання" not in text and "нержавійка" not in text and "Фото" not in text
 
 
+def test_reports_show_part_kt(services, admin, part, photo_file):
+    """КТ береться з позиції номенклатури; без нього клітинка порожня."""
+    item = _item(services, admin, part, photo_file)
+    services.parts.update(admin, part("Гвинт"), kt="КТ-0042")
+    for full in (True, False):
+        report = services.reports.build(item.id, full=full)
+        assert [line.kt for line in report.lines] == ["КТ-0042", ""]
+        text = build_document(report).toPlainText()
+        assert "КТ\n" in text and "КТ-0042" in text
+
+
+def test_report_line_without_part_has_empty_kt(services, admin, part, photo_file):
+    """Старий рядок без позиції номенклатури звіт не ламає."""
+    item = _item(services, admin, part, photo_file)
+    services.repos.db.execute("UPDATE spec_lines SET part_id = NULL")
+    for full in (True, False):
+        assert [x.kt for x in services.reports.build(item.id, full=full).lines] == ["", ""]
+
+
+def test_short_report_only_accounting_lines(services, admin, part, photo_file):
+    """Без галочки «Переносити у звіт для бухгалтерії» рядок лише в повному звіті."""
+    item = _item(services, admin, part, photo_file)
+    rev = services.catalog.current_revision(item.id)
+    screw = services.spec.list_lines(rev.id)[0]
+    services.spec.update_line(admin, screw.id, to_accounting=False)
+    short = services.reports.build(item.id, full=False)
+    # Гвинт (200 грн) відкинуто, сума лише за кабелем, номери без пропуску.
+    assert [(line.position, line.name) for line in short.lines] == [(1, "Кабель")]
+    assert short.total_uah_cents == 6_000 and short.skipped_lines == 1
+    assert "Гвинт" not in build_document(short).toPlainText()
+    full = services.reports.build(item.id, full=True)
+    assert [line.name for line in full.lines] == ["Гвинт", "Кабель"]
+    assert full.total_uah_cents == 26_000
+
+
+def test_short_report_without_accounting_lines(services, admin, part, photo_file, tmp_path):
+    """Жодної галочки: замість таблиці пояснення, PDF усе одно пишеться."""
+    item = _item(services, admin, part, photo_file)
+    rev = services.catalog.current_revision(item.id)
+    for line in services.spec.list_lines(rev.id):
+        services.spec.update_line(admin, line.id, to_accounting=False)
+    report = services.reports.build(item.id, full=False)
+    text = build_document(report).toPlainText()
+    assert report.lines == [] and "немає рядків з галочкою" in text and "Разом" not in text
+    assert write_pdf(report, tmp_path / "звіт.pdf").is_file()
+
+
 def test_full_report_document_text(services, admin, part, photo_file):
     item = _item(services, admin, part, photo_file)
     text = build_document(services.reports.build(item.id, full=True)).toPlainText()
