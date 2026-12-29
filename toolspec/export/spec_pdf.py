@@ -17,7 +17,10 @@ cellpadding і шириною у відсотках, кольори фону к�
 Рядок специфікації не розривається між сторінками, а назви стовпців
 повторюються на кожній (прохання Oleksii 29.12.2026). Для цього документ
 будується двічі: перший раз для вимірювання (table_pages.plan_table), другий
-за готовим планом, з окремою таблицею на кожну сторінку.
+за готовим планом, з окремою таблицею на кожну сторінку. Таблиця деталей,
+які виготовляють (в обох звітах, 29.12.2026), стоїть під специфікацією і
+ділиться так само; її місце відоме лише після розкладки специфікації, тому
+з нею документ будується ще раз.
 """
 
 from __future__ import annotations
@@ -28,9 +31,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QMarginsF, Qt, QUrl
-from PySide6.QtGui import QFont, QImage, QPageLayout, QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtGui import (
+    QFont, QImage, QPagedPaintDevice, QPageLayout, QPageSize, QPdfWriter, QTextDocument,
+)
 
-from ..models import format_money, format_rate
+from ..models import format_money, format_rate, format_weight
 from ..services.guards import CatalogError
 from ..services.report_service import ReportLine, SpecReport
 from .table_pages import TablePlan, draw_pages, plan_table, set_widths, spec_tables
@@ -42,6 +47,7 @@ ITEM_PHOTO_PX = 220    # фото виробу, по три в ряд
 # 300 dpi так ще не видно пікселів, а файл не росте від 12-мегапіксельних фото.
 _QUALITY = 2
 PDF_DPI = 300
+MADE_TITLE = "Деталі, що виготовляються"
 
 
 class ReportError(CatalogError):
@@ -203,7 +209,52 @@ def _lines_html(doc: QTextDocument, report: SpecReport, plan: TablePlan | None) 
                   else "не пораховано, курс $ недоступний")
     span = len(headers)
     rows.append(f'<tr><td colspan="{span}" align="right"><b>Разом: {total_text}</b></td></tr>')
+    return _paged_table("Специфікація", headers, widths, font, rows, plan)
 
+
+def _made_html(report: SpecReport, plan: TablePlan | None) -> str:
+    """Таблиця деталей, які виготовляють, із загальною вагою внизу.
+
+    Номер той самий, що в специфікації вище, щоб рядок легко було знайти. Вагу
+    програма зберігає лише для 3D друку, для решти в клітинках прочерк, а в
+    підсумку сказано, скільки позицій у нього не ввійшло.
+    """
+    headers = ["№", "Назва", "КТ", "Виготовлення", "К-сть", "Вага однієї, г",
+               "Загальна вага, г"]
+    right = {"К-сть", "Вага однієї, г", "Загальна вага, г"}
+    widths = {"№": "4%", "К-сть": "7%"}
+    rows = []
+    for line in report.made_lines:
+        values = {
+            "№": str(line.position),
+            "Назва": _name_cell(line),
+            "КТ": _e(line.kt),
+            "Виготовлення": _e(line.manufacture),
+            "К-сть": _qty(line.quantity),
+            "Вага однієї, г": format_weight(line.weight_mg) if line.weight_mg else "-",
+            "Загальна вага, г": format_weight(line.total_weight_mg) if line.weight_mg else "-",
+        }
+        rows.append("<tr>" + "".join(
+            f'<td{" align=right" if h in right else ""}>{values[h]}</td>' for h in headers)
+            + "</tr>")
+    unknown = sum(1 for line in report.made_lines if not line.weight_mg)
+    if unknown == len(report.made_lines):
+        text = "Загальна вага: не вказана"
+    else:
+        total = sum(line.total_weight_mg for line in report.made_lines)
+        text = f"Загальна вага: {format_weight(total)} г"
+        if unknown:
+            text += f" (позицій без вказаної ваги: {unknown})"
+    rows.append(f'<tr><td colspan="{len(headers)}" align="right"><b>{text}</b></td></tr>')
+    return _paged_table(MADE_TITLE, headers, widths, ";font-size:8pt", rows, plan)
+
+
+def _paged_table(title: str, headers: list[str], widths: dict[str, str], font: str,
+                 rows: list[str], plan: TablePlan | None) -> str:
+    """Заголовок і таблиця з готових рядків <tr>, за планом поділена на сторінки.
+
+    widths: ширини вузьких стовпців у відсотках; font: шматок CSS з кеглем.
+    """
     def table(chunk: list[str], new_page: bool) -> str:
         # За планом ширини стовпців ставить build_document через set_widths,
         # а 100 % ширини таблиці дало б Qt привід змінити їх на свій розсуд.
@@ -218,17 +269,19 @@ def _lines_html(doc: QTextDocument, report: SpecReport, plan: TablePlan | None) 
                 f'<thead><tr>{"".join(cells)}</tr></thead>{"".join(chunk)}</table>')
 
     if plan is None:
-        return "<h3>Специфікація</h3>" + table(rows, False)
+        return f"<h3>{title}</h3>" + table(rows, False)
     # Заголовок переходить на нову сторінку разом з таблицею.
     style = ' style="page-break-before:always"' if plan.new_page else ""
-    return f"<h3{style}>Специфікація</h3>" + "".join(
+    return f"<h3{style}>{title}</h3>" + "".join(
         table(rows[start:end], n > 0) for n, (start, end) in enumerate(plan.pages))
 
 
-def build_document(report: SpecReport, plan: TablePlan | None = None) -> QTextDocument:
+def build_document(report: SpecReport, plan: TablePlan | None = None,
+                   made_plan: TablePlan | None = None) -> QTextDocument:
     """Документ Qt зі звітом. Окремо від write_pdf, щоб тести бачили текст.
 
-    plan: розкладка таблиці по сторінках; без неї специфікація одна таблиця.
+    plan і made_plan: розкладка по сторінках специфікації і таблиці
+    виготовлених деталей; без плану таблиця одна.
     """
     doc = QTextDocument()
     font = QFont("Arial")
@@ -239,6 +292,8 @@ def build_document(report: SpecReport, plan: TablePlan | None = None) -> QTextDo
         parts.append(_item_photos_html(doc, report))
     if report.lines:
         parts.append(_lines_html(doc, report, plan))
+        if report.made_lines:
+            parts.append(_made_html(report, made_plan))
     elif report.skipped_lines:
         parts.append("<p>У специфікації немає рядків з галочкою"
                      " «Переносити у звіт для бухгалтерії».</p>")
@@ -250,8 +305,25 @@ def build_document(report: SpecReport, plan: TablePlan | None = None) -> QTextDo
                      " на їхньому місці прочерк.</i></p>")
     doc.setHtml("".join(parts))
     if plan:
-        for table in spec_tables(doc):
+        # Спершу йдуть частини специфікації, за ними таблиця деталей.
+        tables, count = spec_tables(doc), len(plan.pages)
+        for table in tables[:count]:
             set_widths(table, plan.widths)
+        if made_plan:
+            for table in tables[count:]:
+                set_widths(table, made_plan.widths)
+    return doc
+
+
+def paged_document(report: SpecReport, device: QPagedPaintDevice) -> QTextDocument:
+    """Документ, у якому таблиці вже поділено на сторінки аркуша device."""
+    whole = build_document(report)
+    if not report.lines:
+        return whole
+    plan = plan_table(whole, device)
+    doc = build_document(report, plan)
+    if report.made_lines:
+        doc = build_document(report, plan, plan_table(whole, device, index=-1, placed=doc))
     return doc
 
 
@@ -272,10 +344,7 @@ def write_pdf(report: SpecReport, path: Path) -> Path:
         QPageLayout.Unit.Millimeter))
     # Час останнього запису: якщо файл уже був, перевіряємо, що його переписано.
     before = path.stat().st_mtime_ns if path.exists() else None
-    doc = build_document(report)
-    if report.lines:
-        doc = build_document(report, plan_table(doc, writer))
-    draw_pages(doc, writer)
+    draw_pages(paged_document(report, writer), writer)
     # Файл дописується і закривається, коли QPdfWriter знищено.
     del writer
     if not path.is_file() or path.stat().st_size == 0 or (

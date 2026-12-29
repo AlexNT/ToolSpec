@@ -26,6 +26,9 @@
 - picker_group: id групи номенклатури, в якій востаннє вибрали позицію для
   рядка специфікації, або -1 «Усі позиції», -2 «Без групи» (числа з
   ui/part_groups_panel.py). Програма пише його сама (ui/part_picker.py).
+- column_widths: ширина стовпців, виставлена мишею, у пікселях:
+  {"spec": {"Назва": 300}}, таблиця, потім назва стовпця. Програма пише їх
+  сама (ui/column_widths.py); стовпці, яких тут немає, мають ширину за вмістом.
 
 Відносні шляхи рахуються від папки, де лежить файл конфігурації, а не від
 поточної папки процесу.
@@ -34,7 +37,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 CONFIG_FILE_NAME = "toolspec.json"
@@ -57,6 +60,8 @@ class AppConfig:
     usd_rate: str = ""       # кеш курсу НБУ, див. services/exchange_rate.py
     usd_rate_date: str = ""
     picker_group: int | None = None  # None: ще нічого не вибирали
+    # Таблиця -> назва стовпця -> пікселі, див. ui/column_widths.py.
+    column_widths: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
 def resolve_sqlite_url(url: str, base_dir: Path) -> str:
@@ -83,6 +88,21 @@ def _int_or_none(value) -> int | None:
         return int(value)
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _column_widths(value) -> dict[str, dict[str, int]]:
+    """Ширини стовпців без зіпсованих записів: лишаються тільки цілі додатні.
+
+    Відкинутий стовпець просто матиме ширину за вмістом. bool у Python теж
+    int, тому тип порівнюється точно.
+    """
+    if not isinstance(value, dict):
+        return {}
+    return {
+        table: {name: width for name, width in columns.items()
+                if type(width) is int and width > 0}
+        for table, columns in value.items() if isinstance(columns, dict)
+    }
 
 
 def load_config(base_dir: Path) -> AppConfig:
@@ -115,6 +135,7 @@ def load_config(base_dir: Path) -> AppConfig:
         usd_rate=str(data.get("usd_rate", "")),
         usd_rate_date=str(data.get("usd_rate_date", "")),
         picker_group=_int_or_none(data.get("picker_group")),
+        column_widths=_column_widths(data.get("column_widths")),
     )
 
 
@@ -127,12 +148,19 @@ def save_setting(base_dir: Path, key: str, value: str) -> None:
     save_settings(base_dir, {key: value})
 
 
-def save_settings(base_dir: Path, values: dict) -> None:
-    """Як save_setting, але кілька ключів за один запис файлу."""
+def _read_raw(base_dir: Path) -> dict:
+    """Поточний вміст toolspec.json поверх значень за замовчуванням."""
     config_path = base_dir / CONFIG_FILE_NAME
     data = dict(DEFAULTS)
     if config_path.exists():
         data.update(json.loads(config_path.read_text(encoding="utf-8")))
+    return data
+
+
+def save_settings(base_dir: Path, values: dict) -> None:
+    """Як save_setting, але кілька ключів за один запис файлу."""
+    config_path = base_dir / CONFIG_FILE_NAME
+    data = _read_raw(base_dir)
     data.update(values)
     config_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -158,6 +186,21 @@ def save_theme(base_dir: Path, theme: str) -> None:
 def save_picker_group(base_dir: Path, group: int) -> None:
     """Група, з якої вікно вибору позиції відкриється наступного разу."""
     save_settings(base_dir, {"picker_group": group})
+
+
+def save_column_width(base_dir: Path, table: str, column: str, width: int | None) -> None:
+    """Ширина одного стовпця; None прибирає запис (знову за вмістом).
+
+    Решта ширин береться з файлу, а не з пам'яті: друга відкрита копія
+    програми могла тим часом записати свої.
+    """
+    widths = _column_widths(_read_raw(base_dir).get("column_widths"))
+    columns = widths.setdefault(table, {})
+    if width is None:
+        columns.pop(column, None)
+    else:
+        columns[column] = width
+    save_settings(base_dir, {"column_widths": widths})
 
 
 def save_usd_rate(base_dir: Path, rate: float, date: str) -> None:

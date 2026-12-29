@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 
 from ..models import DEFAULT_UNIT, MAX_UNIT, PART_STATUS_LABELS, UNITS, CatalogPart
 from ..services.permissions import can_moderate_parts
+from .column_widths import ColumnWidths
 from .common import USER_ERRORS, Session, confirm, guarded
 from .dialogs import _FormDialog
 from .part_groups_panel import PartGroupsPanel
@@ -246,6 +247,7 @@ class PartsDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         # Ширина стовпців за вмістом (table_fit.py), без Stretch на «Назві»:
         # так вона обрізалась до «Гвинт ...» (скарга Oleksii 22.12.2026).
+        self.widths = ColumnWidths(self.table, "parts", session)
         self._grown = False
         # Фото вибраної позиції праворуч від таблиці.
         self.preview = make_preview_label()
@@ -328,6 +330,7 @@ class PartsDialog(QDialog):
             if part.id == select_id:
                 self.table.selectRow(row)
         fit_columns(self.table)
+        self.widths.apply()  # виставлені мишею важливіші за вміст
         self._apply_filter()
         self._show_preview()
 

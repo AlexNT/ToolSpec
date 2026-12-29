@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import CatalogPart
+from .column_widths import ColumnWidths
 from .common import USER_ERRORS, Session
 from .part_groups_panel import NO_GROUP, PartGroupsPanel
 from .part_photo import make_preview_label, show_photo
@@ -67,6 +68,7 @@ class PartPickerDialog(QDialog):
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(THUMB_H + 4)
         # Ширина стовпців за вмістом, вікно під таблицю (table_fit.py, 22.12.2026).
+        self.widths = ColumnWidths(self.table, "part_picker", session)
         self._grown = False
         self.preview = make_preview_label()
 
@@ -140,6 +142,7 @@ class PartPickerDialog(QDialog):
                     Qt.ItemDataRole.DecorationRole, pixmap)
         # Стовпець мініатюр сталий: за вмістом він підігнався б під саму картинку.
         fit_columns(self.table, fixed={_PHOTO_COL: THUMB_W + 12})
+        self.widths.apply()  # виставлені мишею важливіші за вміст
 
     def showEvent(self, event) -> None:  # noqa: N802 (ім'я з Qt)
         """Після першого показу вікно ширшає під таблицю (table_fit.py)."""

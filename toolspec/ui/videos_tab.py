@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..models import Video, format_size
 from ..services.media_limits import MAX_VIDEO_BYTES, MB, VIDEO_SUFFIXES
+from .column_widths import ColumnWidths
 from .common import Session, confirm, guarded
 
 
@@ -33,6 +34,8 @@ class VideosTab(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # «Підпис» займає решту місця, мишею міняються лише «Файл» і «Розмір».
+        self.widths = ColumnWidths(self.table, "videos", session)
         self.open_btn = QPushButton("Відкрити")
         self.add_btn = QPushButton("Додати відео")
         self.delete_btn = QPushButton("Видалити відео")
@@ -73,6 +76,7 @@ class VideosTab(QWidget):
                 cell.setData(Qt.ItemDataRole.UserRole, video.id)
                 self.table.setItem(row, col, cell)
         self.table.resizeColumnsToContents()
+        self.widths.apply()
         self.open_btn.setEnabled(bool(self.videos))
 
     def _current(self) -> Video | None:

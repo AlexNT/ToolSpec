@@ -8,7 +8,7 @@ guarded ловить саме їх і показує як попередженн
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from PySide6.QtCore import Qt
@@ -35,12 +35,17 @@ class Session:
     специфікації (part_picker.py), None, якщо ще не вибирали. on_picker_group
     записує її в toolspec.json (ставить app.py); без нього, як у тестах,
     група пам'ятається лише до закриття програми.
+
+    column_widths і on_column_width: так само для ширини стовпців, виставленої
+    мишею (column_widths.py): таблиця -> назва стовпця -> пікселі.
     """
 
     services: AppServices
     user: User
     picker_group: int | None = None
     on_picker_group: Callable[[int], None] | None = None
+    column_widths: dict[str, dict[str, int]] = field(default_factory=dict)
+    on_column_width: Callable[[str, str, int | None], None] | None = None
 
     def remember_picker_group(self, group: int) -> None:
         """Запам'ятовує групу останнього вибору. Збій запису файлу лише в
@@ -54,6 +59,23 @@ class Session:
             self.on_picker_group(group)
         except (OSError, ValueError) as exc:  # ValueError: зіпсований JSON
             log.warning("Групу номенклатури не записано в налаштування: %s", exc)
+
+    def remember_column_width(self, table: str, column: str, width: int | None) -> None:
+        """Запам'ятовує ширину стовпця, None повертає ширину за вмістом.
+        Збій запису файлу, як і з групою, лише в журнал."""
+        columns = self.column_widths.setdefault(table, {})
+        if columns.get(column) == width:
+            return
+        if width is None:
+            del columns[column]
+        else:
+            columns[column] = width
+        if self.on_column_width is None:
+            return
+        try:
+            self.on_column_width(table, column, width)
+        except (OSError, ValueError) as exc:
+            log.warning("Ширину стовпця не записано в налаштування: %s", exc)
 
     @property
     def can_edit(self) -> bool:

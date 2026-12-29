@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import RatingSummary
+from .column_widths import ColumnWidths
 from .common import Session
 from .table_fit import MAX_COLUMN_WIDTH
 
@@ -51,6 +52,7 @@ class ItemsPanel(QWidget):
         # Усі стовпці за вмістом, розтягується лише останній (прохання Oleksii
         # 22.12.2026): зі Stretch на «Назві» вона обрізалась до «Ст...».
         self.list.header().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.widths = ColumnWidths(self.list, "items", session)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -100,6 +102,7 @@ class ItemsPanel(QWidget):
             # Дуже довга назва не має розтягувати таблицю на кілька екранів.
             if self.list.columnWidth(col) > MAX_COLUMN_WIDTH:
                 self.list.setColumnWidth(col, MAX_COLUMN_WIDTH)
+        self.widths.apply()  # виставлені мишею важливіші за вміст
         if selected is not None:
             self.list.setCurrentItem(selected)
         self.list.blockSignals(False)

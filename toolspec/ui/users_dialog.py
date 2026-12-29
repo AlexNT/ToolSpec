@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..models import ROLE_ADMIN, ROLE_LABELS, ROLE_VIEWER, User
+from .column_widths import ColumnWidths
 from .common import Session, guarded
 from .dialogs import _FormDialog, _combo
 from .table_fit import fit_columns, grow_after_show
@@ -93,6 +94,7 @@ class UsersDialog(QDialog):
         self.table.setHorizontalHeaderLabels(["Пошта", "Ім'я", "Роль", "Стан", "Останній вхід"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.widths = ColumnWidths(self.table, "users", session)
         add_btn = QPushButton("Додати")
         edit_btn = QPushButton("Змінити / схвалити")
         close_btn = QPushButton("Закрити")
@@ -133,6 +135,7 @@ class UsersDialog(QDialog):
                 cell.setData(Qt.ItemDataRole.UserRole, user.id)
                 self.table.setItem(row, col, cell)
         fit_columns(self.table)
+        self.widths.apply()  # виставлені мишею важливіші за вміст
 
     def _current(self) -> User | None:
         row = self.table.currentRow()

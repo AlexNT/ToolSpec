@@ -1,4 +1,4 @@
-"""Розкладка таблиці специфікації по сторінках PDF без розриву рядків.
+"""Розкладка таблиць звіту по сторінках PDF без розриву рядків.
 
 QTextDocument сам ріже рядок таблиці на межі сторінки: частина тексту чи
 фото лишається внизу, решта їде на наступну. Заборони розриву рядка в Qt
@@ -110,7 +110,8 @@ def draw_pages(doc: QTextDocument, writer: QPagedPaintDevice) -> None:
 
 
 def spec_tables(doc: QTextDocument) -> list[QTextTable]:
-    """Таблиці специфікації: лише в них є рядок назв стовпців (<thead>)."""
+    """Таблиці специфікації і виготовлених деталей: лише в них є рядок назв
+    стовпців (<thead>)."""
     return [frame for frame in doc.rootFrame().childFrames()
             if isinstance(frame, QTextTable) and frame.format().headerRowCount()]
 
@@ -128,12 +129,14 @@ def cell_rect(doc: QTextDocument, table: QTextTable, row: int, column: int) -> Q
     return rect
 
 
-def split_rows(heights: list[float], first_space: float, space: float
+def split_rows(heights: list[float], first_space: float, space: float, heading: float = 0
                ) -> tuple[list[tuple[int, int]], bool]:
     """Ділить рядки на сторінки: скільки цілих рядків вміщується, стільки й кладе.
 
     heights: висоти рядків без шапки; first_space і space: місце для них на
     першій сторінці таблиці і на наступних, шапку вже віднято.
+    heading: висота заголовка над таблицею, він займає місце на новій сторінці,
+    якщо таблиця переходить туди вся.
     Рядок, вищий за цілу сторінку, без розриву не показати: він отримує
     власну порцію, і Qt ділить його сам, повторюючи шапку.
     Повертає порції і ознаку, що перша починається з нової сторінки.
@@ -141,7 +144,7 @@ def split_rows(heights: list[float], first_space: float, space: float
     if not heights:
         return [], False
     new_page = heights[0] > first_space
-    left = space if new_page else first_space
+    left = space - heading if new_page else first_space
     pages, start = [], 0
     for row, height in enumerate(heights):
         # Після надто високого рядка left від'ємний, тож наступний рядок
@@ -174,15 +177,23 @@ def fit_widths(widths: list[float], available: float) -> list[float]:
     return [min(width, limit) for width in widths]
 
 
-def plan_table(doc: QTextDocument, device: QPagedPaintDevice) -> TablePlan:
-    """Вимірює таблицю специфікації і розкладає її рядки по сторінках.
+def plan_table(doc: QTextDocument, device: QPagedPaintDevice, index: int = 0,
+               placed: QTextDocument | None = None) -> TablePlan:
+    """Вимірює таблицю і розкладає її рядки по сторінках.
+
+    doc: документ без плану, де кожна таблиця ще ціла.
+    index: номер таблиці серед spec_tables, від'ємний рахує з кінця.
+    placed: документ, у якому попередні таблиці вже розкладено за їхніми
+    планами. З нього береться лише місце на аркуші, де починається ця. Рядки в
+    ньому не міряти: з примусовими розривами «нескінченні» сторінки множаться
+    і координати виходять за межі int32 (див. _ENDLESS_PX).
 
     Перший рядок таблиці має бути шапкою (<thead>), останній сумою, між ними
     хоча б одна позиція.
     """
     scale = device.logicalDpiY() / _screen_dpi()
     endless = page_layout(doc, device, endless=True)
-    table = spec_tables(endless)[0]
+    table = spec_tables(endless)[index]
     fmt = table.format()
     # Відступ клітинки з двох боків і рамка: скільки додати до вмісту.
     extra = (2 * fmt.cellPadding() + fmt.border()) * scale
@@ -210,15 +221,28 @@ def plan_table(doc: QTextDocument, device: QPagedPaintDevice) -> TablePlan:
     total = heights.pop()
     heights[-1] += total
 
+    # Скільки займе заголовок, якщо піде на нову сторінку: він сам і його відступи.
+    title = endless.findBlock(table.firstPosition() - 1)
+    title_top = endless.documentLayout().blockBoundingRect(title).top()
+    title_height = (endless.documentLayout().frameBoundingRect(table).top() - title_top
+                    + title.blockFormat().topMargin() * scale)
+
     # Де таблиця починається насправді: фото виробу могли піти на іншу сторінку.
-    paged = page_layout(doc, device)
-    top = paged.documentLayout().frameBoundingRect(spec_tables(paged)[0]).top()
+    paged = page_layout(placed or doc, device)
+    start_table = spec_tables(paged)[index]
+    top = paged.documentLayout().frameBoundingRect(start_table).top()
     page_height = device.height()
     margin = paged.rootFrame().frameFormat().topMargin() * scale
     spare = _SPARE_PX * scale
     space = page_height - 2 * margin - heights[0] - spare
     first_space = page_height - margin - top % page_height - heights[0] - spare
-    pages, new_page = split_rows(heights[1:], first_space, space)
+    # Заголовок над таблицею міг лишитись унизу попередньої сторінки сам. Тоді
+    # місця «немає», і він перейде на нову сторінку разом з таблицею.
+    heading = paged.findBlock(start_table.firstPosition() - 1)
+    heading_top = paged.documentLayout().blockBoundingRect(heading).top()
+    if heading_top // page_height != top // page_height:
+        first_space = -1
+    pages, new_page = split_rows(heights[1:], first_space, space, title_height)
     start, end = pages[-1]
     pages[-1] = (start, end + 1)  # рядок «Разом»
     return TablePlan(widths, pages, new_page)

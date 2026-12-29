@@ -11,6 +11,11 @@
   включно з посиланням і приміткою;
 - скорочений: назва, КТ, кількість, одиниця, ціна, сума, без фото.
 
+В обох звітах після специфікації йде окрема таблиця деталей, які
+виготовляють (прохання Oleksii 29.12.2026): SpecReport.made_lines, з вагою
+рядка (вага однієї деталі на кількість). У скороченому це теж лише рядки з
+галочкою бухгалтерії, і вага внизу рахується за ними. Вага в базі є лише для 3D друку.
+
 КТ (з 29.12.2026) береться з позиції номенклатури, у самому рядку його немає.
 
 Повний містить усі рядки специфікації. Скорочений лише ті, що мають галочку
@@ -63,6 +68,13 @@ class ReportLine:
     kt: str = ""                      # КТ позиції номенклатури, «» якщо не заданий
     photo: bytes | None = None        # None: фото немає або недоступне
     photo_missing: bool = False       # фото є в базі, але файл не прочитався
+    manufacture: str = ""             # «3D друк, PETG»; «» для покупної позиції
+    weight_mg: int = 0                # вага однієї деталі, 0: не вказана
+
+    @property
+    def total_weight_mg(self) -> int:
+        """Вага всіх деталей рядка; 0, якщо вагу однієї не вказано."""
+        return round(self.quantity * self.weight_mg)
 
 
 @dataclass
@@ -89,6 +101,11 @@ class SpecReport:
         """Сума за рядками звіту; None, якщо хоч один рядок без курсу не рахується."""
         totals = [line.total_uah_cents for line in self.lines]
         return None if None in totals else sum(totals)
+
+    @property
+    def made_lines(self) -> list[ReportLine]:
+        """Рядки для таблиці виготовлених деталей, з тих, що ввійшли у звіт."""
+        return [line for line in self.lines if line.manufacture]
 
     @property
     def title(self) -> str:
@@ -162,6 +179,7 @@ class ReportService:
             total_uah_cents=line.total_uah_cents(rate),
             url=line.url, note=_note_with_print(line), designation=line.designation,
             kt=part.kt if part else "",
+            manufacture=_manufacture_text(line), weight_mg=line.print_weight_mg,
         )
         if line_photos is None:
             return result
@@ -192,6 +210,11 @@ class ReportService:
             report.missing_photos += 1
             return None
         return data
+
+
+def _manufacture_text(line: SpecLine) -> str:
+    """Тип виготовлення з пластиком, без ваги: у неї в таблиці свої стовпці."""
+    return ", ".join(text for text in (line.manufacture_label, line.print_material) if text)
 
 
 def _note_with_print(line: SpecLine) -> str:

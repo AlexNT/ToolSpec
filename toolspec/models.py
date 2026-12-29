@@ -451,8 +451,8 @@ def printed_price_cents(weight_mg: int, price_g_cents: int) -> int:
 
 def format_weight(weight_mg: int) -> str:
     """Міліграми в грами для людини: 12500 -> «12,5», 3000 -> «3». До 0,1 г."""
-    grams = round(weight_mg / 1000, 1)
-    return f"{grams:g}".replace(".", ",")
+    # Не :g, бо загальну вагу від мільйона грамів він показав би як 1e+06.
+    return f"{weight_mg / 1000:.1f}".removesuffix(".0").replace(".", ",")
 
 
 def format_money(cents: int | None) -> str:

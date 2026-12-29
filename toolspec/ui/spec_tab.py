@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
 from ..models import SpecLine, format_money, format_usd
 from .accounting_mark import HEADER as ACCOUNTING_HEADER
 from .accounting_mark import HEADER_TIP, ICON_SIZE, mark_cell
+from .column_widths import ColumnWidths
 from .common import Session, confirm, guarded
 from .icons import make_icon
 from .model_zip_export import export_models_zip
@@ -122,6 +123,7 @@ class SpecTab(QWidget):
         # раніше «Назва» розтягувалась лише на залишок і обрізалась. Колонка
         # мініатюр має сталу ширину, рядки на висоту мініатюри.
         self.table.setColumnWidth(_PHOTO_COL, THUMB_W + 8)
+        self.widths = ColumnWidths(self.table, "spec", session)
         self.table.verticalHeader().setDefaultSectionSize(THUMB_H + 4)
         self.thumbs = SpecThumbs(session.services)
         self.total_label = QLabel()
@@ -133,7 +135,8 @@ class SpecTab(QWidget):
         self.short_report_btn = QPushButton("Звіт скорочений...")
         self.short_report_btn.setToolTip(
             "Лише рядки з «Так» у колонці «Бухзвіт»:\n"
-            "назва, КТ, кількість, одиниця, ціна і сума, без фото")
+            "назва, КТ, кількість, одиниця, ціна і сума, без фото;\n"
+            "нижче таблиця деталей, що виготовляються, з вагою")
         # Видно лише, коли у специфікації є хоч одна 3D-модель (_fill).
         self.models_btn = QPushButton("3D-моделі (zip)...")
         self.models_btn.setToolTip("Зберегти всі 3D-моделі друкованих деталей одним архівом")
@@ -231,6 +234,7 @@ class SpecTab(QWidget):
         self.table.setColumnHidden(_PRINT_COL, not any(line.manufacture for line in lines))
         # За вмістом підігналась би і колонка фото: їй стала ширина.
         fit_columns(self.table, fixed={_PHOTO_COL: THUMB_W + 8})
+        self.widths.apply()  # виставлені мишею важливіші за вміст
         totals = [line.total_uah_cents(rate) for line in lines]
         if None in totals:
             self.total_label.setText("Разом за специфікацією: курс $ недоступний")
